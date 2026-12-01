@@ -3,7 +3,7 @@
 import { OBSERVER_SOURCES } from "./correlate.js";
 import type { CrisisEvent, Signal } from "./types.js";
 import type { DomainId, Level } from "./warrisk.js";
-import { TRIPWIRE_BY_ID } from "./tripwires.js";
+import { TRIPWIRE_BY_ID, matchTripwire } from "./tripwires.js";
 import { COMMENTARY_RE, airspaceViolated, PROVOCATION_RE, launchTitleKind, selfReportDay, type LaunchTitleKind } from "./classify.js";
 
 export interface Place {
@@ -161,10 +161,12 @@ export function briefEvent(e: CrisisEvent, signals: Signal[]): EventBrief {
   const cats = new Set(e.categories);
   const strikeLike = cats.has("missile") || cats.has("artillery") || cats.has("air_raid_alert");
   const evacOnly = cats.has("evacuation") && cats.size === 1;
+  // 저장된 신호의 경보 단어를 지금 규칙으로 다시 확인한다 (12/1: 산불 '국가동원령'이 수집 때 '한국 동원령'으로 저장돼, 규칙을 고친 뒤에도 '심각'으로 남았다)
+  const stillTripwire = (s: Signal) => matchTripwire(s.title)?.tripwire.id === s.tripwire;
   const postureOnly = cats.has("posture") && cats.size === 1;
   // 경보 단어: 이 사건을 이룬 신호들이 걸린 단어 (훈련·부인 신호는 뺀다)
   const posture = postureOnly && !e.drill && !e.retracted
-    ? [...new Map(signals.filter((s) => s.tripwire && !s.drill && !s.retraction && TRIPWIRE_BY_ID[s.tripwire]).map((s) => {
+    ? [...new Map(signals.filter((s) => s.tripwire && !s.drill && !s.retraction && TRIPWIRE_BY_ID[s.tripwire] && stillTripwire(s)).map((s) => {
         const t = TRIPWIRE_BY_ID[s.tripwire!];
         return [t.id, { id: t.id, label: t.label, domain: t.domain, level: t.level }] as const;
       })).values()]

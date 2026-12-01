@@ -15,3 +15,18 @@ describe("동원령: 전쟁과 재난을 가른다", () => {
     expect(matchTripwire("국방부, 예비군 동원령 하달")?.tripwire.id).toBe("kr_mobilization");
   });
 });
+
+describe("이미 저장된 산불 사건도 지금 규칙으로 다시 본다 (12/1)", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { briefEvent, currentThreat } = await import("../src/core/brief.js");
+  const e = JSON.parse(readFileSync(new URL("./fixtures/fire_mobilization_20261201.json", import.meta.url), "utf8"));
+  it("그날 저장된 사건(수집 때 '한국 동원령'으로 저장됨): 경보 단어 없음, 위험도 '심각'이 아니다", () => {
+    const b = briefEvent(e, e.signals);
+    expect(b.posture).toBeUndefined();
+    expect(b.danger.level).toBeLessThan(3);
+  });
+  it("화면 맨 위 띠도 '경계'가 아니다", () => {
+    const b = briefEvent(e, e.signals);
+    expect(currentThreat([b], b.at + 3600_000).level).toBeLessThan(3);
+  });
+});

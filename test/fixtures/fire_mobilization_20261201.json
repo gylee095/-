@@ -1,0 +1,61 @@
+{
+ "id": "evt_q9rq0n",
+ "group": "posture",
+ "categories": [
+  "posture"
+ ],
+ "status": "UNVERIFIED",
+ "severity": 88,
+ "title": "[속보] 소방 당국, 강릉 성산면 산불 국가동원령 발령",
+ "signalIds": [
+  "rss_breaking:1rubay2",
+  "rss_breaking:1o1uanl"
+ ],
+ "sources": [
+  "yna.co.kr"
+ ],
+ "firstPublishedTime": 1796076063000,
+ "firstDetectedTime": 1796076418000,
+ "firstMediaTime": 1796076063000,
+ "drill": false,
+ "retracted": false,
+ "basis": "official_quote",
+ "breaking": true,
+ "alertedTime": 1796076418000,
+ "signals": [
+  {
+   "id": "rss_breaking:1rubay2",
+   "source": "rss_breaking",
+   "sourceKind": "media",
+   "category": "posture",
+   "title": "[속보] 소방 당국, 강릉 성산면 산불 국가동원령 발령",
+   "summary": "yna.co.kr · 공식발표 인용",
+   "url": "https://www.yna.co.kr/view/AKR20261201011652062",
+   "publishedTime": 1796076063000,
+   "detectedTime": 1796076418000,
+   "severity": 88,
+   "tripwire": "kr_mobilization",
+   "citesOfficial": true,
+   "breaking": true,
+   "drill": false,
+   "retraction": false
+  },
+  {
+   "id": "rss_breaking:1o1uanl",
+   "source": "rss_breaking",
+   "sourceKind": "media",
+   "category": "posture",
+   "title": "[속보] 소방당국, 강릉 산불에 국가소방동원령 발령",
+   "summary": "yna.co.kr · 공식발표 인용",
+   "url": "https://www.yna.co.kr/view/AKR20261201016500530",
+   "publishedTime": 1796077367000,
+   "detectedTime": 1796077678000,
+   "severity": 88,
+   "tripwire": "kr_mobilization",
+   "citesOfficial": true,
+   "breaking": true,
+   "drill": false,
+   "retraction": false
+  }
+ ]
+}

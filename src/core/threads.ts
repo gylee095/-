@@ -277,7 +277,7 @@ export const RISE_HOLD_MS = 30 * 60_000;
  *  a_nk_dark: 북한 인터넷 외부망 장애 경보는 자주 울리고 대개 위기와 상관없다 (사용자 11/16 예시) */
 export const NOISY_ITEMS = ["a_nk_dark"];
 
-type Rubricish = { index?: number; rubric?: { index: number; layers?: { id: string; groups: { items: { id: string; ko?: string; got: number }[] }[] }[] } };
+type Rubricish = { index?: number; rubric?: { index: number; countIndex?: number; layers?: { id: string; groups: { items: { id: string; ko?: string; got: number }[] }[] }[] } };
 
 /** 전쟁 전 징조·조용한 움직임 가운데 켜진 항목 (잡음 항목 제외) */
 export function realItems(p?: Rubricish): Map<string, string> {
@@ -291,7 +291,8 @@ export function realItems(p?: Rubricish): Map<string, string> {
 
 /** 지금(5분 계산)과 오늘 아침 판정을 견줘 '의미 있게 올랐나'. 배경(세계 정세·검색량·시장)만 늘어난 것은 아니다 — 징조나 움직임이 하나는 새로 켜져야 한다 */
 export function riseOf(live?: Rubricish, morning?: Rubricish): { up: boolean; pts: number; added: string[] } {
-  const li = live?.rubric?.index ?? live?.index, mi = morning?.rubric?.index ?? morning?.index;
+  // 바닥 규칙으로 올린 % 가 아니라 켜진 수 그대로의 % 로 본다 (12/1) — 무거운 신호 하나(오탐일 수도 있다)로 홍보 글이 나가지 않게
+  const li = live?.rubric?.countIndex ?? live?.rubric?.index ?? live?.index, mi = morning?.rubric?.countIndex ?? morning?.rubric?.index ?? morning?.index;
   if (li === undefined || mi === undefined) return { up: false, pts: 0, added: [] };
   const before = realItems(morning);
   const added = [...realItems(live)].filter(([id]) => !before.has(id)).map(([, ko]) => ko);

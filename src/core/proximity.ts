@@ -8,7 +8,7 @@ import type { EventBrief } from "./brief.js";
 import { kstDay } from "./store.js";
 import { PRECURSOR_DATA } from "./precursor_data.js";
 import { MODEL, evaluate, type Obs, type Proximity, type SignalNow, type SourceLink } from "./precursors.js";
-import { BASE_SEED, RUBRIC, TOTAL_ITEMS, PCT_BASE, clashOf, scoreRubric, type RubricScore } from "./rubric.js";
+import { PCT_AT, BASE_SEED, RUBRIC, TOTAL_ITEMS, PCT_BASE, clashOf, scoreRubric, type RubricScore } from "./rubric.js";
 import { worldEvent } from "./classify.js";
 import { powerClash } from "./relevance.js";
 import { BANDS, PHASE_LABEL, eventFloors, fmtRiskPct, type Band, type Phase, type WarRisk } from "./warrisk.js";
@@ -277,7 +277,10 @@ export function assessProximity(board: BoardRow[], briefs: EventBrief[], now: nu
   // 흔한 신호에 맞는 원칙이다. 동맹국의 대사관 철수·즉시 출국 권고, 외국 항공사의 운항 중단, 동원령은 수십 년에 한 번 있을까 말까 한 일이라
   // 켜진 수가 적어도 긴장으로 두면 안 된다. 확인된 것(약함·미확인이 아닌 것)만 센다. %는 그대로 두고 이유에 적는다.
   const heavy = heavyOf(status);
-  const r: RubricScore = heavy && heavy.phase > r1.phase ? { ...r1, phase: heavy.phase, reason: `${heavy.what} — 이 신호 하나만으로 ${heavy.phase === 4 ? "임박" : "위기"}으로 봐요 (켜진 수는 ${r0.index}%)` } : r1;
+  const r2: RubricScore = heavy && heavy.phase > r1.phase ? { ...r1, phase: heavy.phase, reason: `${heavy.what} — 이 신호 하나만으로 ${heavy.phase === 4 ? "임박" : "위기"}으로 봐요 (켜진 수는 ${r0.index}%)` } : r1;
+  // 단계와 % 가 어긋나지 않게 (12/1 사용자: "15%인데 왜 임박이야? 임박은 50% 이상이다"): 바닥 규칙이 단계를 올리면 % 도 그 단계 구간의 최저값(위기 25%·임박 50%)으로 올린다.
+  // 켜진 수 그대로의 % 는 countIndex 에 남기고 이유에 적는다. 화면의 눈금·숫자·단계가 늘 같은 이야기를 한다
+  const r: RubricScore = r2.phase > r0.phase ? { ...r2, index: Math.max(r0.index, PCT_AT[r2.phase] ?? r0.index), countIndex: r0.index } : r2;
   const clashPct = clashOf(r.signs, r.phase, p0.quiet.clashPct);
   const warPct = +Math.min(clashPct, p0.quiet.warPct + Math.max(0, clashPct - p0.quiet.clashPct) * (MODEL.Q_WAR / MODEL.Q_CLASH)).toFixed(clashPct < 5 ? 2 : 1);
   const p = { ...p0, index: r.index, phase: r.phase, clashPct, warPct, on: Math.ceil(r.signs + r.moves), watched: r.watched, parts: r.layers.map((l) => ({ cluster: "G" as const, label: l.label, pts: l.pts })) };

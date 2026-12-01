@@ -330,7 +330,7 @@ describe("영상 '전쟁 직전 신호 7가지'에서 가져온 것 (11/18)", ()
     expect(f).toMatchObject({ n: 3, known: 5 });
     expect(freshOf(r, [], NOW)).toMatchObject({ n: 0, known: 0 }); // 기록이 없으면 '새로'를 말하지 않는다
   });
-  it("2주 사이 5개가 연달아 켜지면 숫자가 25%에 못 미쳐도 최소 위기 — %는 켜진 개수 그대로 두고 이유를 적는다", async () => {
+  it("2주 사이 5개가 연달아 켜지면 숫자가 25%에 못 미쳐도 최소 위기 — %는 위기 구간 최저값(25%)으로, 켜진 개수 그대로의 %는 이유에 (12/1)", async () => {
     const { FRESH_CRISIS } = await import("../src/core/proximity.js");
     const { PRECURSOR_DATA } = await import("../src/core/precursor_data.js");
     expect(FRESH_CRISIS).toBe(5);
@@ -341,7 +341,9 @@ describe("영상 '전쟁 직전 신호 7가지'에서 가져온 것 (11/18)", ()
     const five = parseChecks("g_ultimatum=0.5:a i_leader_threat=0.5:b i_pretext=0.5:c m_logistics=0.5:d g_attacker_evac=0.5:e", NOW);
     const p = assessProximity([], [], NOW, quiet, five);
     expect(p.fresh).toMatchObject({ n: 5 });
-    expect(p.index).toBeLessThan(25);
+    // 12/1: 단계와 % 가 어긋나지 않게 — 위기면 % 도 위기 구간 최저값(25%), 켜진 수 그대로의 % 는 countIndex 에
+    expect(p.index).toBe(25);
+    expect(p.rubric.countIndex).toBeLessThan(25);
     expect(p.phase).toBe(3);
     expect(p.rubric.reason).toMatch(/2주 사이 꺼져 있던 신호 5개가 연달아 켜졌어요.*위기로 봐요/);
     // 넷이면 알림만(phasealert FRESH_AT), 단계는 개수대로
@@ -350,7 +352,7 @@ describe("영상 '전쟁 직전 신호 7가지'에서 가져온 것 (11/18)", ()
     // 기록이 없으면(새로 켜진 것인지 모르면) 바닥을 올리지 않는다
     expect(assessProximity([], [], NOW, undefined, five).phase).toBe(2);
   });
-  it("무거운 신호는 하나만으로 단계의 바닥을 올린다 — 확인된 것만, %는 그대로", async () => {
+  it("무거운 신호는 하나만으로 단계의 바닥을 올린다 — 확인된 것만, %는 그 단계 구간 최저값으로 (12/1)", async () => {
     const { heavyOf, HEAVY } = await import("../src/core/proximity.js");
     expect(HEAVY.map((h) => h.id)).toEqual(["m_mobilization", "g_evac_order", "g_leave_now", "m_airspace"]);
     expect(heavyOf(on("m_alert_level") as any)).toBeUndefined(); // 워치콘 격상 기사 한 건으로 위기가 되지는 않는다
@@ -360,7 +362,8 @@ describe("영상 '전쟁 직전 신호 7가지'에서 가져온 것 (11/18)", ()
     expect(heavyOf(on("s_talks", "f_fx", "i_leader_threat") as any)).toBeUndefined(); // 흔한 신호는 묶여야 한다
     // 대사관 철수가 확인되면: 켜진 수는 18%(긴장)지만 위기
     const p = assessProximity([], [], NOW, undefined, parseChecks("g_evac_order=1:미 국무부, 주한 대사관 직원 가족 철수 명령 https://kr.usembassy.gov/x", NOW));
-    expect(p.index).toBeLessThan(25);
+    expect(p.index).toBe(25); // 12/1: 위기면 % 도 위기 구간 최저값
+    expect(p.rubric.countIndex).toBeLessThan(25);
     expect(p.phase).toBe(3);
     expect(p.rubric.reason).toMatch(/대사관의 철수·출국 명령이 확인됐어요 — 이 신호 하나만으로 위기으로 봐요|위기로 봐요/);
     expect(assessProximity([], [], NOW, undefined, parseChecks("g_evac_order=0.5:보도만", NOW)).phase).toBe(2);

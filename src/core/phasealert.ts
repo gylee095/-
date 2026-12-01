@@ -209,7 +209,8 @@ export function phaseMessage(from: Phase, w: Judged, up: boolean, opts?: { dashb
   // 제목은 중요한 것부터: 지금 단계 · 이전 → 지금 확률 · 방향 (예: "3단계 위기 (3.8% → 15%) 나빠짐 · 2단계 긴장에서")
   const pct1 = (x: number) => (x >= 10 ? Math.round(x) : +x.toFixed(1)) + "%";
   const nums = opts?.clashAgo !== undefined ? `${pct1(opts.clashAgo)} → ${pct1(w.clash30d.point)}` : `약 ${fmtRiskPct(w.clash30d.point)}`;
-  const title = `${w.phase}단계 ${w.phaseLabel} (${nums}) ${up ? "나빠짐" : "좋아짐"} · ${from}단계 ${NAMES[from]}에서`;
+  // 화면과 같은 숫자를 쓴다 (12/1 사용자: '2단계 긴장 (3% → 3%)'는 화면의 15% 와 달라 헷갈렸다 — 30일 충돌 확률이 아니라 화면의 % 를 제목에)
+  const title = w.proximity ? `${w.phase}단계 ${w.phaseLabel}${pctOf(w)} ${up ? "나빠짐" : "좋아짐"} · ${from}단계 ${NAMES[from]}에서` : `${w.phase}단계 ${w.phaseLabel} (${nums}) ${up ? "나빠짐" : "좋아짐"} · ${from}단계 ${NAMES[from]}에서`;
   const what = w.phaseReasons.length ? w.phaseReasons[0] : up ? "전쟁 위험 단계가 올라갔습니다." : "6시간 넘게 낮은 단계가 이어졌습니다.";
   const extra = [
     `평소 약 ${fmtRiskPct(w.usual.clash)}의 ${times.replace("평소의 ", "")}`,

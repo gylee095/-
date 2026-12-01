@@ -141,6 +141,8 @@ export interface RubricScore {
   context: number;
   /** 0~100 %: 켜진 수(징조 + 조용한 움직임 + 배경) ÷ 고정 기준 39(PCT_BASE) (11/12 사용자: 단계 옆에 % 로) — 배점 없이 항목 하나를 1로 센다. 전쟁 확률이 아니다 */
   index: number;
+  /** 켜진 수 그대로의 % — 단계 바닥(무거운 신호·빠른 연쇄)이 단계를 올리면 index 는 그 단계 구간의 최저값으로 올라가고, 원래 값은 여기에 남는다 (12/1) */
+  countIndex?: number;
   phase: 1 | 2 | 3 | 4;
   layers: ScoredLayer[];
   /** 단계를 정한 이유 한 줄 */

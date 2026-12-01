@@ -32,6 +32,8 @@ export interface Report {
   direction?: "up" | "down";
   /** 알림함 목록 한 줄 — 무엇이 바뀌었나 */
   headline: string;
+  /** 운영자 승인 전 (12/1) — 손님 알림함에 보이지 않는다. 승인하면 지운다 */
+  held?: boolean;
   clash: Band;
   war: Band;
   usualClash: number;
@@ -178,7 +180,7 @@ export async function snapshotForPurchase(store: Pick<Store, "getKv" | "setKv">,
 
 /** 이 구매자가 볼 수 있는 리포트: 결제 시점 리포트 + 결제 뒤에 생긴 단계 변화 리포트 (최신이 위) */
 export function visibleReports(all: Report[], paidAt: number, startReportId?: string, extraIds: string[] = []): Report[] {
-  return all.filter((r) => r.id === startReportId || extraIds.includes(r.id) || (r.kind === "change" && r.at >= paidAt)).sort((a, b) => b.at - a.at);
+  return all.filter((r) => !r.held && (r.id === startReportId || extraIds.includes(r.id) || (r.kind === "change" && r.at >= paidAt))).sort((a, b) => b.at - a.at);
 }
 
 /** 운영자가 직접 보내는 테스트 알림의 리포트: 지금의 대시보드 전체. 제목 첫 글자부터 테스트임이 보이게 한다 */
@@ -203,3 +205,14 @@ export async function addDemoReports(store: Pick<Store, "getKv" | "setKv">, w: R
 }
 
 export const summarize = (r: Report): ReportSummary => ({ id: r.id, at: r.at, kind: r.kind, phase: r.phase, phaseLabel: r.phaseLabel, headline: r.headline, direction: r.direction });
+
+
+/** 보류 리포트를 손님에게 보이게 하거나(승인) 계속 숨긴다(거절) */
+export async function setReportHeld(store: Pick<Store, "getKv" | "setKv">, id: string, held: boolean): Promise<boolean> {
+  const list = await loadReports(store);
+  const r = list.find((x) => x.id === id);
+  if (!r) return false;
+  if (held) r.held = true; else delete r.held;
+  await store.setKv(REPORTS_KEY, JSON.stringify(list));
+  return true;
+}

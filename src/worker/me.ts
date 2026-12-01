@@ -210,12 +210,20 @@ async function opsSave(){var k=($("#opskey").value||"").trim();if(!k)return;
   if(!r||!r.ok)return opsLogin("비밀값이 맞지 않아요. 다시 확인해 주세요.");
   try{localStorage.setItem("kew_token",k)}catch(e){}renderOps(k)}
 // 운영자 알림 목록 (11/6): 손님 알림함과 같은 모양 + 운영자 전용 '실시간 대시보드' 버튼
+async function decideAp(id,send,b){if(!confirm(send?"이 알림을 손님 모두에게 보낼까요?":"이 알림을 손님에게 보내지 않을까요?"))return;b.disabled=true;var t=localStorage.getItem("kew_token");
+  try{var r=await fetch("/api/ops/approvals",{method:"POST",headers:{authorization:"Bearer "+t,"content-type":"application/json"},body:JSON.stringify({id:id,send:send})});var j=await r.json().catch(function(){return {}});
+    alert(j.ok?(send?"손님에게 보냈어요.":"보내지 않기로 했어요."):("처리하지 못했어요: "+(j.error||r.status)))}catch(e){alert("연결 오류: "+e)}renderOps(t)}
 async function renderOps(t){clearBadge();
   if(OPEN){try{var rr=await fetch("/api/ops/report-link?id="+encodeURIComponent(OPEN),{headers:{authorization:"Bearer "+t}});if(rr.ok){var jj=await rr.json();if(jj.url){markSeen(OPEN);location.replace(jj.url);return}}}catch(e){}OPEN=null}
   var r=await fetch("/api/ops/inbox",{headers:{authorization:"Bearer "+t},cache:"no-store"}).catch(function(){return null});
   if(!r||!r.ok){$("#app").innerHTML='<div class="state">운영자 열쇠가 맞지 않거나 연결이 안 돼요. <a href="/ops">운영자 화면</a>에서 다시 로그인해 주세요.</div>';return}
   var items=(await r.json()).items||[],sn=seen(),fresh=items.filter(function(x){return sn.indexOf(x.id)<0}).length;
-  var h='<a class="btn" href="/ops" style="margin:14px 0 6px;background:#1d2020;color:#fff;border:2px solid var(--brand)">📊 실시간 대시보드 보기 <span style="font-weight:400;font-size:13px;opacity:.75">운영자 전용</span></a>';
+  // 손님 알림 승인 (12/1): 기다리는 요청을 맨 위에. [손님에게 보내기]를 눌러야 손님에게 간다
+  var ap=[];try{var ar=await fetch("/api/ops/approvals",{headers:{authorization:"Bearer "+t},cache:"no-store"});if(ar.ok)ap=((await ar.json()).items||[])}catch(e){}
+  var waiting=ap.filter(function(x){return x.status==="pending"}),done=ap.filter(function(x){return x.status!=="pending"}).slice(0,3);
+  var hp='';if(waiting.length)hp+='<h2 style="margin-top:14px;color:var(--brand)">손님 알림 승인 대기 '+waiting.length+'개</h2>'+waiting.map(function(x){return '<div class="state" style="border:2px solid var(--brand)"><div class="when">'+esc(kst(x.at))+' · 아직 손님에게 안 갔어요</div><div style="font-weight:700;font-size:16px;margin:4px 0;word-break:keep-all;overflow-wrap:anywhere">'+esc(x.title)+'</div><div class="mute" style="white-space:pre-line;font-size:13px;word-break:keep-all;overflow-wrap:anywhere">'+esc(x.body)+'</div>'+'<div style="display:flex;gap:8px;margin-top:10px"><button class="btn" style="flex:1;margin:0" onclick="decideAp(\''+esc(x.id)+'\',true,this)">손님에게 보내기</button><button class="btn ghost" style="flex:1;margin:0" onclick="decideAp(\''+esc(x.id)+'\',false,this)">보내지 않기</button></div></div>'}).join("");
+  if(done.length)hp+='<div class="mute" style="font-size:12.5px;margin:6px 0 0">최근 처리: '+done.map(function(x){return esc(kst(x.decidedAt||x.at))+' '+(x.status==="sent"?"보냄":"안 보냄")+' — '+esc(x.title.slice(0,30))}).join(" · ")+'</div>';
+  var h=hp+'<a class="btn" href="/ops" style="margin:14px 0 6px;background:#1d2020;color:#fff;border:2px solid var(--brand)">📊 실시간 대시보드 보기 <span style="font-weight:400;font-size:13px;opacity:.75">운영자 전용</span></a>';
   h+='<h2 style="margin-top:18px">운영자 알림 '+items.length+'개'+(fresh?' · <span style="color:var(--brand)">새 알림 '+fresh+'개</span>':'')+'</h2>';
   if(!items.length)h+='<div class="state mute">아직 그때 화면이 저장된 알림이 없어요. 다음 알림부터 여기에 쌓여요.</div>';
   var PER=4,pages=Math.max(1,Math.ceil(items.length/PER));if(PAGE>=pages)PAGE=pages-1;var shown=items.slice(PAGE*PER,PAGE*PER+PER);

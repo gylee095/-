@@ -229,10 +229,39 @@ describe("알림 본문은 셋 다 같은 모양: 상황(어제 대비) · 무�
     await notifyPhaseChange(store, env2, w(2), NOW, f);
     await notifyPhaseChange(store, env2, w(3), NOW + 5 * MIN, f);
     await notifyPhaseChange(store, env2, w(3), NOW + 10 * MIN, f);
+    // 12/1: 손님 알림은 먼저 운영자에게 승인 요청만 간다 — 손님 알림함에도 아직 안 보인다
     expect(calls).toHaveLength(1);
+    expect(calls[0].title).toMatch(/^🔔 승인 요청 · 손님 알림: /);
+    expect(calls[0].url).toBe("https://kew.example/ops/app");
+    const { loadApprovals, decideApproval } = await import("../src/core/phasealert.js");
+    const { loadReports, visibleReports } = await import("../src/core/reports.js");
+    expect(visibleReports(await loadReports(store), 0)).toHaveLength(0);
+    const [ap] = await loadApprovals(store);
+    expect(ap.status).toBe("pending");
+    // 운영자가 [손님에게 보내기] → 그때 손님에게 가고 리포트가 보인다
+    expect((await decideApproval(store, env2, ap.id, true, NOW + 20 * MIN, f)).ok).toBe(true);
+    expect(calls).toHaveLength(2);
     // 11/5: 고객은 알림이 올 때만 리포트를 본다 — 본문 마지막 줄과 누르면 열리는 주소가 둘 다 그 리포트
-    expect(calls[0].body).toMatch(/\n리포트 : https:\/\/kew\.example\/me\?r=r_[0-9a-z]+_[0-9a-f]{8}$/);
-    expect(calls[0].url).toBe(calls[0].body.split("리포트 : ")[1]);
+    expect(calls[1].body).toMatch(/\n리포트 : https:\/\/kew\.example\/me\?r=r_[0-9a-z]+_[0-9a-f]{8}$/);
+    expect(calls[1].url).toBe(calls[1].body.split("리포트 : ")[1]);
+    expect(visibleReports(await loadReports(store), 0)).toHaveLength(1);
+    expect((await decideApproval(store, env2, ap.id, true, NOW + 21 * MIN, f)).ok).toBe(false); // 두 번 보내지 않는다
+    expect(calls).toHaveLength(2);
+  });
+  it("[보내지 않기]면 손님에게 가지 않고 리포트도 숨긴 채로 둔다 (12/1)", async () => {
+    const store = new MemoryStore();
+    const env2 = { BARK_KEY: "k", DASHBOARD_URL: "https://kew.example" } as any;
+    const calls: any[] = [];
+    const f = (async (_u: string, init: any) => { calls.push(JSON.parse(init.body)); return new Response("{}", { status: 200 }); }) as unknown as typeof fetch;
+    await notifyPhaseChange(store, env2, w(2), NOW, f);
+    await notifyPhaseChange(store, env2, w(3), NOW + 5 * MIN, f);
+    await notifyPhaseChange(store, env2, w(3), NOW + 10 * MIN, f);
+    const { loadApprovals, decideApproval } = await import("../src/core/phasealert.js");
+    const { loadReports, visibleReports } = await import("../src/core/reports.js");
+    const [ap] = await loadApprovals(store);
+    expect((await decideApproval(store, env2, ap.id, false, NOW + 20 * MIN, f)).approval?.status).toBe("rejected");
+    expect(calls).toHaveLength(1);
+    expect(visibleReports(await loadReports(store), 0)).toHaveLength(0);
   });
 });
 

@@ -13,7 +13,7 @@
 // 단계는 드물게 바뀌고 바뀌면 범위가 크게 뛴다(2단계 2~4% → 3단계 8~25%).
 // 실제 사건(발사 속보·민방위 경보·철수 권고)은 단계와 상관없이 지금처럼 바로 알린다 (policy.ts).
 import { MOVES_AT, RUBRIC_VERSION, SIGNS_AT } from "./rubric.js";
-import { addChangeReport, addNoteReport, addTestReport } from "./reports.js";
+import { setReportHeld, addChangeReport, addNoteReport, addTestReport } from "./reports.js";
 import { OFFICIAL_KEY } from "./official.js";
 import { postable, riseOf, RISE_HOLD_MS } from "./threads.js";
 import type { CrisisEvent } from "./types.js";
@@ -264,7 +264,8 @@ export async function notifyPhaseChange(
   const report = await (message.note ? addNoteReport(store, w, now, message.title, message.direction, full) : addChangeReport(store, w, prev?.phase ?? w.phase, now, full)).catch(() => undefined);
   const url = env.DASHBOARD_URL ? (report ? `${env.DASHBOARD_URL}/me?r=${report.id}` : `${env.DASHBOARD_URL}/me`) : undefined;
   const body = url && env.DASHBOARD_URL ? message.body.replace(`대시보드 : ${env.DASHBOARD_URL}`, `리포트 : ${url}`) : message.body;
-  const res = await sendPush(env, { audience: "all", title: message.title, body, priority: message.priority, url }, fetchImpl, store);
+  // 손님 알림은 운영자가 승인한 뒤에만 나간다 (12/1) — 여기서는 승인 요청만 운영자에게 보낸다
+  const res = await holdForApproval(store, env, { title: message.title, body, priority: message.priority, url, reportId: report?.id, eventId: `phase:${w.phase}` }, now, fetchImpl);
   const ok = res.some((r) => r.ok);
   const error = res.filter((r) => !r.ok).map((r) => `${r.channel}: ${r.error}`).join("; ") || undefined;
   await store.logAlert({ eventId: `phase:${w.phase}`, sentAt: now, status: "CONFIRMED", severity: w.phase * 20, title: message.title, body: message.body, channel: res.map((r) => r.channel).join(","), ok, ...(error ? { error } : {}) });
@@ -296,7 +297,7 @@ export async function notifyCustomerEvent(
   const rep = await addNoteReport(store, w, now, d.message.title, "up", full).catch(() => undefined);
   const url = env.DASHBOARD_URL ? (rep ? `${env.DASHBOARD_URL}/me?r=${rep.id}` : `${env.DASHBOARD_URL}/me`) : undefined;
   const body = url && env.DASHBOARD_URL ? d.message.body.replace(`대시보드 : ${env.DASHBOARD_URL}`, `리포트 : ${url}`) : d.message.body;
-  const res = await sendPush(env, { audience: "all", title: d.message.title, body, priority: d.message.priority, url }, fetchImpl, store);
+  const res = await holdForApproval(store, env, { title: d.message.title, body, priority: d.message.priority, url, reportId: rep?.id, eventId: `cust:${d.eventId}` }, now, fetchImpl);
   const ok = res.some((r) => r.ok);
   await store.logAlert({ eventId: `cust:${d.eventId}`, sentAt: now, status: "CONFIRMED", severity: w.phase * 20, title: d.message.title, body: d.message.body, channel: res.map((r) => r.channel).join(","), ok });
   await store.setKv(PHASE_STATE_KEY, JSON.stringify({ ...d.state, lastSentAt: ok ? now : d.state.lastSentAt, rule: prev.rule }));
@@ -336,4 +337,39 @@ export async function correctPhaseAlert(
   const ok = res.some((r) => r.ok);
   await store.logAlert({ eventId: `phase-correction:${now}`, sentAt: now, status: "CONFIRMED", severity: 40, title: msg.title, body: msg.body, channel: res.map((r) => r.channel).join(","), ok });
   return { reset: { from: prev?.phase, to: w.phase }, sent: ok };
+}
+
+
+// ── 손님 알림 승인 (2026-12-01 사용자: "앞으로는 알림 보내기 전에 나한테 허락받고. 운영자 쪽에 보내도 될지 알림이 오면 허락 버튼 누르면 보내지게") ──
+// 12/1 소방청 산불 '국가동원령'이 전쟁 동원령으로 읽혀 손님에게 '4단계 임박'이 바로 나갔다. 이제 손님 알림은 ① 리포트를 숨긴 채 얼려 두고
+// ② 운영자에게 '보낼까요?' 알림을 보내고 ③ 운영자 알림 목록의 [손님에게 보내기]를 눌러야 손님에게 간다. [보내지 않기]면 끝.
+export const APPROVALS_KEY = "alert:approvals";
+export interface Approval { id: string; at: number; title: string; body: string; priority: number; url?: string; reportId?: string; eventId: string; status: "pending" | "sent" | "rejected"; decidedAt?: number; ok?: boolean }
+export const loadApprovals = async (store: Pick<Store, "getKv">): Promise<Approval[]> => { try { return JSON.parse((await store.getKv(APPROVALS_KEY)) ?? "[]") as Approval[]; } catch { return []; } };
+
+async function holdForApproval(store: Store, env: PushEnv & { DASHBOARD_URL?: string }, a: Omit<Approval, "id" | "at" | "status">, now: number, fetchImpl: typeof fetch) {
+  if (a.reportId) await setReportHeld(store, a.reportId, true).catch(() => false);
+  const list = await loadApprovals(store);
+  const id = `ap_${now.toString(36)}`;
+  list.push({ ...a, id, at: now, status: "pending" });
+  await store.setKv(APPROVALS_KEY, JSON.stringify(list.slice(-50)));
+  const ops = env.DASHBOARD_URL ? `${env.DASHBOARD_URL}/ops/app` : undefined;
+  return sendPush(env, { audience: "owner", title: `🔔 승인 요청 · 손님 알림: ${a.title}`.slice(0, 120), body: `손님에게 아직 안 갔어요. 운영자 알림 목록에서 [손님에게 보내기]를 눌러야 갑니다.\n${a.body}`.slice(0, 900), priority: 4, url: ops, tag: `kew-approve-${id}` }, fetchImpl, store);
+}
+
+/** 운영자가 승인(send) 또는 거절한다. 승인하면 숨겨 둔 리포트를 보이고 손님 모두에게 보낸다 */
+export async function decideApproval(store: Store, env: PushEnv & { DASHBOARD_URL?: string }, id: string, send: boolean, now: number, fetchImpl: typeof fetch = fetch): Promise<{ ok: boolean; error?: string; approval?: Approval }> {
+  const list = await loadApprovals(store);
+  const a = list.find((x) => x.id === id);
+  if (!a) return { ok: false, error: "없는 요청" };
+  if (a.status !== "pending") return { ok: false, error: `이미 처리됨 (${a.status === "sent" ? "보냄" : "보내지 않음"})`, approval: a };
+  a.decidedAt = now;
+  if (!send) { a.status = "rejected"; await store.setKv(APPROVALS_KEY, JSON.stringify(list)); return { ok: true, approval: a }; }
+  if (a.reportId) await setReportHeld(store, a.reportId, false).catch(() => false);
+  const res = await sendPush(env, { audience: "all", title: a.title, body: a.body, priority: a.priority, url: a.url }, fetchImpl, store);
+  a.ok = res.some((r) => r.ok);
+  a.status = "sent";
+  await store.setKv(APPROVALS_KEY, JSON.stringify(list));
+  await store.logAlert({ eventId: `approved:${a.eventId}`, sentAt: now, status: "CONFIRMED", severity: 40, title: a.title, body: a.body, channel: res.map((r) => r.channel).join(","), ok: a.ok });
+  return { ok: a.ok, approval: a };
 }

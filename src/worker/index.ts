@@ -696,6 +696,17 @@ async function route(req: Request, url: URL, env: Env, store: D1Store): Promise<
     const th = await import("../core/threads.js");
     return json(await th.postThreadsManual(env, store, String(body.text ?? ""), Date.now(), fetch, undefined, { intro: body.intro === true }));
   }
+  if (url.pathname === "/api/ops/approvals" && req.method === "GET") {
+    const { loadApprovals } = await import("../core/phasealert.js");
+    return json({ items: (await loadApprovals(store)).slice().reverse().slice(0, 20) });
+  }
+  if (url.pathname === "/api/ops/approvals" && req.method === "POST") {
+    // 손님 알림 승인·거절 (12/1) — 운영자 열쇠가 있어야 한다
+    const body = (await req.json().catch(() => ({}))) as { id?: string; send?: boolean };
+    if (!body.id) return json({ error: "id 필요" }, 400);
+    const { decideApproval } = await import("../core/phasealert.js");
+    return json(await decideApproval(store, env, body.id, body.send === true, Date.now()));
+  }
   if (url.pathname === "/api/ops/phase-correction" && req.method === "POST") {
     // 잘못 나간 단계 알림 정정 (12/1). send=false 면 알림이 기억하는 단계만 지금 계산값으로 되돌린다(자동 '내려갔어요' 알림을 막는다). send=true 는 운영자가 문구를 승인한 뒤에만
     const body = (await req.json().catch(() => ({}))) as { title?: string; body?: string; send?: boolean };

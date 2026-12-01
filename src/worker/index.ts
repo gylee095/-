@@ -696,6 +696,14 @@ async function route(req: Request, url: URL, env: Env, store: D1Store): Promise<
     const th = await import("../core/threads.js");
     return json(await th.postThreadsManual(env, store, String(body.text ?? ""), Date.now(), fetch, undefined, { intro: body.intro === true }));
   }
+  if (url.pathname === "/api/ops/phase-correction" && req.method === "POST") {
+    // 잘못 나간 단계 알림 정정 (12/1). send=false 면 알림이 기억하는 단계만 지금 계산값으로 되돌린다(자동 '내려갔어요' 알림을 막는다). send=true 는 운영자가 문구를 승인한 뒤에만
+    const body = (await req.json().catch(() => ({}))) as { title?: string; body?: string; send?: boolean };
+    const st = await buildState(store, Date.now() - 168 * 3600_000, env.DISABLED_SOURCES);
+    const { correctPhaseAlert } = await import("../core/phasealert.js");
+    if (body.send && (!body.title || !body.body)) return json({ error: "send 에는 title·body 가 필요" }, 400);
+    return json(await correctPhaseAlert(store, env, st.warRisk.live, Date.now(), { title: String(body.title ?? ""), body: String(body.body ?? ""), send: body.send === true }, fetch, freezeState(st as unknown as Record<string, unknown>)));
+  }
   if (url.pathname === "/api/ops/test-alert" && req.method === "POST") {
     // 손님용 알림 길 전체를 운영자가 직접 시험한다. 결제한 손님이 둘 이상이면 실제 손님에게도 가므로 막는다 (force 로만)
     const sum = await billingSummary(store, Date.now());

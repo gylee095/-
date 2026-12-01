@@ -15,6 +15,8 @@ export interface Tripwire {
   re: RegExp;
   /** 왜 보는가 (과거 사례) */
   why: string;
+  /** 같은 낱말이지만 전쟁과 무관한 쓰임 — 제목에 있으면 이 경보 단어가 아니다 */
+  not?: RegExp;
 }
 
 const KR = /한국|한반도|북한|北|南|남북|한미|대북|대남|평양|서울|인천|김포|부산|강원|경기|주한|합참|국방부|국정원|軍|군|korea|seoul|incheon|busan|peninsula|pyongyang/i;
@@ -34,7 +36,9 @@ export const TRIPWIRES: Tripwire[] = [
   { id: "cyber_alert", label: "국가 사이버위기 경보 격상", domain: "gov", level: 1, re: /사이버\s*(위기\s*)?경보.{0,12}(경계|심각).{0,6}(격상|상향|발령)/,
     why: "2022년 1월 13~14일 우크라이나 정부 전산망 파괴 공격(침공 약 40일 전)처럼 사이버 공격은 침공 전에 온다." },
   { id: "kr_mobilization", label: "한국 동원령·전시 선포", domain: "gov", level: 3, re: /(국가\s*)?동원령\s*(선포|발령|하달)|전시\s*(상태|사태)\s*선포(?!.*북)|예비군\s*(동원|소집)\s*(령|명령)/,
-    why: "한국 정부가 전시 체제로 들어가는 조치." },
+    why: "한국 정부가 전시 체제로 들어가는 조치.",
+    // 소방청의 '국가동원령'은 대형 재난(산불·화재)에 전국 소방력을 모으는 명령이다 — 전쟁 동원령이 아니다 (12/1 강릉 산불 국가동원령이 '한국 동원령'으로 읽혀 손님에게 4단계 임박 알림이 나갔다)
+    not: /소방|산불|화재|불길|재난|재해|구조|구급|진화|대응\s*\d\s*단계|홍수|태풍|지진|폭설|호우|붕괴|119/ },
   // ── 북한의 태세 명령 (말이 아니라 부대에 내린 명령) ──
   { id: "nk_war_posture", label: "북한 전시 태세 명령", domain: "military", level: 2,
     re: /준전시\s*상태|전시\s*상태\s*(선포|돌입|진입)|전시\s*상황\s*(돌입|진입)|1호\s*전투근무태세|전투근무\s*태세|(완전\s*)?사격\s*(대기|준비)\s*태세|최고사령부\s*(성명|보도|명령|중대)|정전\s*협정\s*(백지화|무효|파기)/,
@@ -80,6 +84,7 @@ export function matchTripwire(title: string): TripwireHit | null {
   for (const t of TRIPWIRES) {
     const m = t.re.exec(title);
     if (!m) continue;
+    if (t.not && t.not.test(title)) continue;
     if (!KOREAN_TERMS.has(t.id) && !KR.test(title)) continue;
     if (ELSEWHERE_RE.test(title) && !/주한|한국에서|한국\s*내|서울|인천|부산/.test(title)) continue;
     if (PAST_RE.test(title)) continue;

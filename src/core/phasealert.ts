@@ -314,3 +314,26 @@ export async function sendTestAlert(store: Store, env: PushEnv & { DASHBOARD_URL
   const res = await sendPush(env, { audience: "all", title: `🧪 테스트 — ${w.phase}단계 ${w.phaseLabel}${pctOf(w)}`, body, priority: 2, url, tag: "kew-test" }, fetchImpl, store);
   return { reportId: report.id, sent: res.map((r) => ({ channel: r.channel, ok: r.ok, error: r.error })) };
 }
+
+
+/**
+ * 잘못 나간 단계 알림의 정정 (12/1: 소방청의 산불 '국가동원령'이 전쟁 동원령으로 읽혀 손님에게 '4단계 임박'이 나갔다).
+ * ① 알림이 기억하는 단계를 지금의 계산값으로 되돌린다 — 그대로 두면 몇 시간 뒤 '4단계 → 2단계로 내려갔어요'가 실제 진정처럼 나간다
+ * ② send 이면 손님 알림함에 정정 리포트를 남기고 모든 손님에게 정정 알림을 보낸다 (운영자가 문구를 확인한 뒤에만 — 사용자가 승인)
+ */
+export async function correctPhaseAlert(
+  store: Store, env: PushEnv & { DASHBOARD_URL?: string }, w: WarRisk, now: number,
+  msg: { title: string; body: string; send: boolean }, fetchImpl: typeof fetch = fetch, full?: Record<string, unknown>,
+): Promise<{ reset: { from?: number; to: number }; sent?: boolean }> {
+  const raw = await store.getKv(PHASE_STATE_KEY);
+  const prev = raw ? (JSON.parse(raw) as PhaseNotifyState & { rule?: number }) : undefined;
+  const state = { ...(prev ?? {}), phase: w.phase, at: now, rule: RUBRIC_VERSION, pending: undefined, sub: false, lastSentAt: msg.send ? now : prev?.lastSentAt } as PhaseNotifyState;
+  await store.setKv(PHASE_STATE_KEY, JSON.stringify(state));
+  if (!msg.send) return { reset: { from: prev?.phase, to: w.phase } };
+  const report = await addNoteReport(store, w, now, msg.title, "down", full).catch(() => undefined);
+  const url = env.DASHBOARD_URL ? (report ? `${env.DASHBOARD_URL}/me?r=${report.id}` : `${env.DASHBOARD_URL}/me`) : undefined;
+  const res = await sendPush(env, { audience: "all", title: msg.title, body: msg.body, priority: 4, url }, fetchImpl, store);
+  const ok = res.some((r) => r.ok);
+  await store.logAlert({ eventId: `phase-correction:${now}`, sentAt: now, status: "CONFIRMED", severity: 40, title: msg.title, body: msg.body, channel: res.map((r) => r.channel).join(","), ok });
+  return { reset: { from: prev?.phase, to: w.phase }, sent: ok };
+}

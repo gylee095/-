@@ -282,6 +282,11 @@ describe("알림 본문은 셋 다 같은 모양: 상황(어제 대비) · 무�
     expect((await decideApproval(store, env2, ap.id, false, NOW + 20 * MIN, f)).approval?.status).toBe("rejected");
     expect(calls).toHaveLength(1);
     expect(visibleReports(await loadReports(store), 0)).toHaveLength(0);
+    // 다시 승인 대기로 되돌릴 수 있다 (12/1) — 보낸 것은 되돌리지 않는다
+    const { reopenApproval } = await import("../src/core/phasealert.js");
+    expect((await reopenApproval(store, ap.id)).approval?.status).toBe("pending");
+    expect((await decideApproval(store, env2, ap.id, true, NOW + 30 * MIN, f)).ok).toBe(true);
+    expect((await reopenApproval(store, ap.id)).ok).toBe(false);
   });
 });
 

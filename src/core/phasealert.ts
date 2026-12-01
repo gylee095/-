@@ -394,3 +394,16 @@ export async function refreshApproval(store: Store, env: PushEnv & { DASHBOARD_U
   await store.setKv(APPROVALS_KEY, JSON.stringify(list));
   return { ok: true, approval: a };
 }
+
+
+/** '보내지 않음'으로 처리된 요청을 다시 승인 대기로 되돌린다. 손님에게 보낸 것은 되돌리지 않는다 */
+export async function reopenApproval(store: Store, id: string): Promise<{ ok: boolean; error?: string; approval?: Approval }> {
+  const list = await loadApprovals(store);
+  const a = list.find((x) => x.id === id);
+  if (!a) return { ok: false, error: "없는 요청" };
+  if (a.status === "sent") return { ok: false, error: "이미 손님에게 보낸 알림" };
+  a.status = "pending";
+  delete a.decidedAt;
+  await store.setKv(APPROVALS_KEY, JSON.stringify(list));
+  return { ok: true, approval: a };
+}

@@ -698,7 +698,9 @@ async function route(req: Request, url: URL, env: Env, store: D1Store): Promise<
   }
   if (url.pathname === "/api/ops/approvals" && req.method === "GET") {
     const { loadApprovals } = await import("../core/phasealert.js");
-    return json({ items: (await loadApprovals(store)).slice().reverse().slice(0, 20) });
+    // 승인 전에 그때의 대시보드를 볼 수 있게 서명한 주소를 함께 준다 (12/1 사용자: "보내기 전에 그 당시 대시보드를 확인하고 보내게")
+    const items = (await loadApprovals(store)).slice().reverse().slice(0, 20);
+    return json({ items: await Promise.all(items.map(async (a) => ({ ...a, ...(a.reportId && (await loadFull(store, a.reportId)) ? { view: `${url.origin}/ops/r/${encodeURIComponent(a.reportId)}?s=${await snapSig(env.KEW_SECRET!, a.reportId)}` } : {}) }))) });
   }
   if (url.pathname === "/api/ops/approvals" && req.method === "POST") {
     // 손님 알림 승인·거절 (12/1) — 운영자 열쇠가 있어야 한다

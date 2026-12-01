@@ -704,8 +704,14 @@ async function route(req: Request, url: URL, env: Env, store: D1Store): Promise<
   }
   if (url.pathname === "/api/ops/approvals" && req.method === "POST") {
     // 손님 알림 승인·거절 (12/1) — 운영자 열쇠가 있어야 한다
-    const body = (await req.json().catch(() => ({}))) as { id?: string; send?: boolean };
+    const body = (await req.json().catch(() => ({}))) as { id?: string; send?: boolean; refresh?: boolean };
     if (!body.id) return json({ error: "id 필요" }, 400);
+    if (body.refresh) {
+      // 지금 상태로 다시 얼리기 (12/1) — 오류를 고친 뒤 보낼 화면을 새로 만든다. 손님에게는 아무것도 가지 않는다
+      const st = await buildState(store, Date.now() - 168 * 3600_000, env.DISABLED_SOURCES);
+      const { refreshApproval } = await import("../core/phasealert.js");
+      return json(await refreshApproval(store, env, body.id, st.warRisk.live, Date.now(), freezeState(st as unknown as Record<string, unknown>)));
+    }
     const { decideApproval } = await import("../core/phasealert.js");
     return json(await decideApproval(store, env, body.id, body.send === true, Date.now()));
   }

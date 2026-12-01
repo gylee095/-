@@ -216,3 +216,16 @@ export async function setReportHeld(store: Pick<Store, "getKv" | "setKv">, id: s
   await store.setKv(REPORTS_KEY, JSON.stringify(list));
   return true;
 }
+
+
+/** 승인 대기 중인 보류 리포트를 지금 상태로 다시 얼린다 (12/1: 오류를 고친 뒤 보낼 화면이 고치기 전 그대로였다). 손님에게 아직 안 간 것만 */
+export async function refreezeHeld(store: Pick<Store, "getKv" | "setKv">, id: string, w: RiskLike, now: number, headline: string, full?: Record<string, unknown>): Promise<boolean> {
+  const list = await loadReports(store);
+  const i = list.findIndex((x) => x.id === id);
+  if (i < 0 || !list[i].held) return false;
+  const old = list[i];
+  list[i] = { ...reportFromRisk(w, now, old.kind, old.from), id: old.id, headline, direction: old.direction, held: true };
+  await store.setKv(REPORTS_KEY, JSON.stringify(list));
+  if (full) await saveFull(store, id, full);
+  return true;
+}

@@ -248,6 +248,26 @@ describe("알림 본문은 셋 다 같은 모양: 상황(어제 대비) · 무�
     expect((await decideApproval(store, env2, ap.id, true, NOW + 21 * MIN, f)).ok).toBe(false); // 두 번 보내지 않는다
     expect(calls).toHaveLength(2);
   });
+  it("승인 전에 '지금 상태로 다시 만들기' — 숨긴 리포트를 다시 얼리고 단계 알림 문구를 지금 숫자로 (12/1)", async () => {
+    const store = new MemoryStore();
+    const env2 = { BARK_KEY: "k", DASHBOARD_URL: "https://kew.example" } as any;
+    const calls: any[] = [];
+    const f = (async (_u: string, init: any) => { calls.push(JSON.parse(init.body)); return new Response("{}", { status: 200 }); }) as unknown as typeof fetch;
+    await notifyPhaseChange(store, env2, w(2), NOW, f);
+    await notifyPhaseChange(store, env2, w(3), NOW + 5 * MIN, f);
+    await notifyPhaseChange(store, env2, w(3), NOW + 10 * MIN, f);
+    const { loadApprovals, refreshApproval } = await import("../src/core/phasealert.js");
+    const { loadReports, loadFull } = await import("../src/core/reports.js");
+    const [ap] = await loadApprovals(store);
+    expect(ap.title).toMatch(/· 2단계 긴장에서$/);
+    const r = await refreshApproval(store, env2, ap.id, w(4) as any, NOW + 30 * MIN, { marker: "새 화면" });
+    expect(r.ok).toBe(true);
+    expect(r.approval!.title).toMatch(/^4단계 .* · 2단계 긴장에서$/);
+    const rep = (await loadReports(store)).find((x) => x.id === ap.reportId)!;
+    expect(rep).toMatchObject({ phase: 4, held: true, at: NOW + 30 * MIN });
+    expect(await loadFull(store, ap.reportId!)).toMatchObject({ marker: "새 화면" });
+    expect(calls).toHaveLength(1); // 손님에게는 아무것도 가지 않았다
+  });
   it("[보내지 않기]면 손님에게 가지 않고 리포트도 숨긴 채로 둔다 (12/1)", async () => {
     const store = new MemoryStore();
     const env2 = { BARK_KEY: "k", DASHBOARD_URL: "https://kew.example" } as any;

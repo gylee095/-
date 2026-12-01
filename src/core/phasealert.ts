@@ -13,7 +13,7 @@
 // 단계는 드물게 바뀌고 바뀌면 범위가 크게 뛴다(2단계 2~4% → 3단계 8~25%).
 // 실제 사건(발사 속보·민방위 경보·철수 권고)은 단계와 상관없이 지금처럼 바로 알린다 (policy.ts).
 import { MOVES_AT, RUBRIC_VERSION, SIGNS_AT } from "./rubric.js";
-import { setReportHeld, addChangeReport, addNoteReport, addTestReport } from "./reports.js";
+import { refreezeHeld, setReportHeld, addChangeReport, addNoteReport, addTestReport } from "./reports.js";
 import { OFFICIAL_KEY } from "./official.js";
 import { postable, riseOf, RISE_HOLD_MS } from "./threads.js";
 import type { CrisisEvent } from "./types.js";
@@ -373,4 +373,24 @@ export async function decideApproval(store: Store, env: PushEnv & { DASHBOARD_UR
   await store.setKv(APPROVALS_KEY, JSON.stringify(list));
   await store.logAlert({ eventId: `approved:${a.eventId}`, sentAt: now, status: "CONFIRMED", severity: 40, title: a.title, body: a.body, channel: res.map((r) => r.channel).join(","), ok: a.ok });
   return { ok: a.ok, approval: a };
+}
+
+
+/** 승인 대기 알림을 지금 상태로 다시 만든다 (12/1 사용자: "고쳐진 걸 보내고 싶다"): 그때 화면을 지금으로 다시 얼리고, 단계 알림이면 제목·본문도 지금 숫자로 다시 쓴다 */
+export async function refreshApproval(store: Store, env: PushEnv & { DASHBOARD_URL?: string }, id: string, w: WarRisk, now: number, full?: Record<string, unknown>): Promise<{ ok: boolean; error?: string; approval?: Approval }> {
+  const list = await loadApprovals(store);
+  const a = list.find((x) => x.id === id);
+  if (!a) return { ok: false, error: "없는 요청" };
+  if (a.status !== "pending") return { ok: false, error: "이미 처리된 요청" };
+  const from = Number(/· (\d)단계 [^ ]+에서$/.exec(a.title)?.[1] ?? NaN);
+  if (a.eventId.startsWith("phase:") && from >= 1 && from <= 5 && from !== w.phase) {
+    const ago = await situationFromRecords(store, now, "").catch(() => undefined);
+    const m = phaseMessage(from as Phase, w, w.phase > from, { dashboardUrl: env.DASHBOARD_URL, clashAgo: ago?.clashAgo, agoAt: ago?.agoAt, agoLabel: ago?.agoLabel });
+    const body = a.url && env.DASHBOARD_URL ? m.body.replace(`대시보드 : ${env.DASHBOARD_URL}`, `리포트 : ${a.url}`) : m.body;
+    a.title = m.title; a.body = body; a.priority = m.priority;
+  }
+  if (a.reportId) await refreezeHeld(store, a.reportId, w, now, a.title, full);
+  a.at = now;
+  await store.setKv(APPROVALS_KEY, JSON.stringify(list));
+  return { ok: true, approval: a };
 }

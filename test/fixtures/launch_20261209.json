@@ -1,0 +1,167 @@
+{
+ "evt_1nwuxuv": {
+  "id": "evt_1nwuxuv",
+  "group": "strike",
+  "categories": [
+   "missile"
+  ],
+  "status": "UNVERIFIED",
+  "severity": 80,
+  "title": "[속보] 합참 \"북, 동해상으로 미상 발사체 발사\"",
+  "signalIds": [
+   "rss_breaking:1v721ut",
+   "rss_breaking:lnsqta",
+   "rss_news:1qwoitg",
+   "rss_breaking:17m9yj2",
+   "rss_breaking:le33by"
+  ],
+  "sources": [
+   "yna.co.kr",
+   "aljazeera.com"
+  ],
+  "firstPublishedTime": 1796801677000,
+  "firstDetectedTime": 1796801998000,
+  "firstMediaTime": 1796801677000,
+  "drill": false,
+  "retracted": false,
+  "basis": "official_quote",
+  "breaking": true,
+  "alertedTime": 1796801998000,
+  "signals": [
+   {
+    "id": "rss_breaking:1v721ut",
+    "source": "rss_breaking",
+    "sourceKind": "media",
+    "category": "missile",
+    "title": "[속보] 합참 \"북, 동해상으로 미상 발사체 발사\"",
+    "summary": "yna.co.kr · 공식발표 인용",
+    "url": "https://www.yna.co.kr/view/AKR20261209150300504",
+    "publishedTime": 1796801677000,
+    "detectedTime": 1796801998000,
+    "severity": 75,
+    "citesOfficial": true,
+    "breaking": true,
+    "drill": false,
+    "retraction": false
+   },
+   {
+    "id": "rss_breaking:lnsqta",
+    "source": "rss_breaking",
+    "sourceKind": "media",
+    "category": "missile",
+    "title": "[속보] 日 \"북한, 탄도미사일 가능성 물체 발사\"<교도>",
+    "summary": "yna.co.kr · 후속·해설",
+    "url": "https://www.yna.co.kr/view/AKR20261209151200073",
+    "publishedTime": 1796801997000,
+    "detectedTime": 1796802358000,
+    "severity": 20,
+    "citesOfficial": false,
+    "breaking": true,
+    "drill": false,
+    "retraction": false
+   },
+   {
+    "id": "rss_news:1qwoitg",
+    "source": "rss_news",
+    "sourceKind": "media",
+    "category": "missile",
+    "title": "North Korea fires possible ballistic missile into the sea",
+    "summary": "aljazeera.com",
+    "url": "https://www.aljazeera.com/news/2026/12/9/north-korea-fires-possible-ballistic-missile-into-the-sea?traffic_source=rss",
+    "publishedTime": 1796802226000,
+    "detectedTime": 1796803214000,
+    "severity": 20,
+    "citesOfficial": false,
+    "breaking": false,
+    "drill": false,
+    "retraction": false
+   },
+   {
+    "id": "rss_breaking:17m9yj2",
+    "source": "rss_breaking",
+    "sourceKind": "media",
+    "category": "missile",
+    "title": "軍 \"北, 동해상으로 미상발사체 발사\"…탄도미사일이면 39일만",
+    "summary": "yna.co.kr",
+    "url": "https://www.yna.co.kr/view/AKR20261209152200504",
+    "publishedTime": 1796802386000,
+    "detectedTime": 1796802538000,
+    "severity": 20,
+    "citesOfficial": false,
+    "breaking": false,
+    "drill": false,
+    "retraction": false
+   },
+   {
+    "id": "rss_breaking:le33by",
+    "source": "rss_breaking",
+    "sourceKind": "media",
+    "category": "missile",
+    "title": "日 \"北, 탄도미사일 가능성 물체 발사…日 EEZ밖 낙하한 듯\"",
+    "summary": "yna.co.kr",
+    "url": "https://www.yna.co.kr/view/AKR20261209153400073",
+    "publishedTime": 1796802583000,
+    "detectedTime": 1796802898000,
+    "severity": 20,
+    "citesOfficial": false,
+    "breaking": false,
+    "drill": false,
+    "retraction": false
+   }
+  ]
+ },
+ "evt_yegvuq": {
+  "id": "evt_yegvuq",
+  "group": "launch",
+  "categories": [
+   "launch_notice"
+  ],
+  "status": "CONFIRMED",
+  "severity": 70,
+  "title": "항행경보 NAVAREA XI 0542/26 (일본 해상보안청): ミサイル発射 — 북한 발사 경로의 낙하 구역",
+  "signalIds": [
+   "jcg_navarea:260542",
+   "jcg_navarea:260541"
+  ],
+  "sources": [
+   "nga_msi"
+  ],
+  "firstPublishedTime": 1796799600000,
+  "firstDetectedTime": 1796802497000,
+  "drill": false,
+  "retracted": false,
+  "basis": "primary",
+  "breaking": false,
+  "alertedTime": 1796802497000,
+  "signals": [
+   {
+    "id": "jcg_navarea:260542",
+    "source": "nga_msi",
+    "sourceKind": "official",
+    "category": "launch_notice",
+    "title": "항행경보 NAVAREA XI 0542/26 (일본 해상보안청): ミサイル発射 — 북한 발사 경로의 낙하 구역",
+    "summary": "PACIFIC, JAPAN. POSSIBLY LANDED. NAVAREA XI NO.26-0542 JAPAN SEA, EAST CHINA SEA AND NORTH PACIFIC, JAPAN. OBJECT POTENTIALLY BALLISTIC MISSILE LAUNCHED FROM NORTH KOREA POSSIBLY LANDED. VESSELS ARE REQUESTED TO PAY ATTENTION TO FURTHER INFORMATION AND TO KEEP CLEAR WHEN RECOGNIZING FALLING O",
+    "url": "https://www1.kaiho.mlit.go.jp/TUHO/keiho/cgi/disp_warnings.cgi?TYPE=NAVAREA11&TANA=260542&LANG=JP",
+    "publishedTime": 1796799600000,
+    "detectedTime": 1796802497000,
+    "severity": 70,
+    "drill": false,
+    "retraction": false
+   },
+   {
+    "id": "jcg_navarea:260541",
+    "source": "nga_msi",
+    "sourceKind": "official",
+    "category": "launch_notice",
+    "title": "항행경보 NAVAREA XI 0541/26 (일본 해상보안청): ミサイル発射 — 북한 발사 경로의 낙하 구역",
+    "summary": "PACIFIC, JAPAN. LAUNCHED FROM NORTH KOREA. NAVAREA XI NO.26-0541 JAPAN SEA, EAST CHINA SEA AND NORTH PACIFIC, JAPAN. OBJECT POTENTIALLY BALLISTIC MISSILE LAUNCHED FROM NORTH KOREA. VESSELS ARE REQUESTED TO PAY ATTENTION TO FURTHER INFORMATION AND TO KEEP CLEAR WHEN RECOGNIZING FALLING OBJECT. VESSELS A",
+    "url": "https://www1.kaiho.mlit.go.jp/TUHO/keiho/cgi/disp_warnings.cgi?TYPE=NAVAREA11&TANA=260541&LANG=JP",
+    "publishedTime": 1796799600000,
+    "detectedTime": 1796802497000,
+    "severity": 70,
+    "drill": false,
+    "retraction": false
+   }
+  ]
+ }
+}

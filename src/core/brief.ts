@@ -199,14 +199,20 @@ export function briefEvent(e: CrisisEvent, signals: Signal[]): EventBrief {
   const launchTexts = texts.filter((_, i) => isLaunchText(i));
   const factTexts = launchTexts.length ? launchTexts : texts.filter((t, i) => kinds[i] !== "meta" && !COMMENTARY_RE.test(t));
   const facts = factTexts.join(" \n ") || all;
-  const weapon = strikeLike || cats.has("launch_notice") ? vote(factTexts.map(extractWeapon)) : undefined;
+  // 보도된 그대로 (12/9: 합참 '미상 발사체'·일본 '탄도미사일 가능성'인데 '탄도미사일 발사'로 확정해 적었다) — 그 무기를 말한 글이 모두 '가능성·추정·듯'이면 '추정'을 붙인다
+  // 그 주장 바로 옆의 말만 본다 — '탄도미사일 가능성 물체 발사…EEZ 밖 낙하'는 무기는 추정이지만 낙하 지점은 단정이다
+  const W_HEDGE = /(탄도|미사일|발사체|missile)\S*\s*(가능성|추정|으로\s*추정|으로\s*보이)|(탄도|미사일)\S*(이면|일\s*경우|인지)|(possible|possibly|suspected|apparent|potential(ly)?)\s+(ballistic\s+)?(missile|projectile)/i;
+  const I_HEDGE = /(낙하|떨어)\S{0,4}\s*(듯|추정|것으로\s*보)|(possibly|may have|apparently|likely)\s+landed/i;
+  const weapon0 = strikeLike || cats.has("launch_notice") ? vote(factTexts.map(extractWeapon)) : undefined;
+  const weapon = weapon0 && !/미상/.test(weapon0) && !factTexts.some((t) => extractWeapon(t) === weapon0 && !W_HEDGE.test(t)) ? `${weapon0} 추정` : weapon0;
   const count = strikeLike ? vote(factTexts.map(extractCount)) : undefined;
   const launchArea =
     vote(factTexts.map((t) => placeIn(t, LAUNCH_PLACES)), (p) => p.name) ??
     (cats.has("nuclear_test") && e.lat ? { name: "함북 풍계리 인근", lat: e.lat, lon: e.lon! } : undefined);
   // 낙하 지점은 더 구체적인 표현(EEZ 등)이 하나라도 있으면 우선
   const impacts = strikeLike ? factTexts.map((t) => placeIn(t, IMPACT_PLACES)).filter((p): p is NonNullable<typeof p> => !!p) : [];
-  const impactArea = impacts.length ? impacts.sort((a, b) => IMPACT_PLACES.findIndex(([, p]) => p === a) - IMPACT_PLACES.findIndex(([, p]) => p === b))[0] : undefined;
+  const impact0 = impacts.length ? impacts.sort((a, b) => IMPACT_PLACES.findIndex(([, p]) => p === a) - IMPACT_PLACES.findIndex(([, p]) => p === b))[0] : undefined;
+  const impactArea = impact0 && !factTexts.some((t) => placeIn(t, IMPACT_PLACES)?.name === impact0.name && !I_HEDGE.test(t)) ? { ...impact0, name: `${impact0.name} 추정` } : impact0;
   const distanceKm = km(facts, /(\d[\d,]*)\s*(?:km|㎞|킬로)/i);
   const apogeeKm = km(facts, /(?:고도|정점고도|apogee|altitude of)\s*(?:약\s*)?(\d[\d,]*)\s*(?:km|㎞)?/i);
 
@@ -247,7 +253,8 @@ export function briefEvent(e: CrisisEvent, signals: Signal[]): EventBrief {
   else if (isProvocation && strikeLike) {
     const verb = weapon && /포|사격/.test(weapon) && !/방사포/.test(weapon) ? "사격" : "발사";
     headline = `북한, ${weapon ?? "발사체"}${count ? ` ${count}` : ""} ${verb}${impactArea ? ` → ${impactArea.name}` : ""}${selfReport ? " (북한 매체 발표)" : ""}`;
-  } else if (cats.has("nuclear_test")) headline = `북한 풍계리 인근 얕은 지진${e.status !== "UNVERIFIED" ? " (핵실험 의심)" : ""}`;
+  } else if (cats.has("nuclear_test") && signals.some((s) => s.sourceKind !== "media")) headline = `북한 풍계리 인근 얕은 지진${e.status !== "UNVERIFIED" ? " (핵실험 의심)" : ""}`;
+  // 언론만 있으면 지진 관측이 없다 — '얕은 지진'이라 지어 적지 않고 기사 제목을 그대로 (12/9)
   else headline = e.title;
 
   return {

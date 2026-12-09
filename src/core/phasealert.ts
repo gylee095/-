@@ -12,6 +12,8 @@
 // 확률 숫자(약 4%)는 영역 압력에 따라 하루에도 3.4 → 3.6 → 3.8 처럼 조금씩 흔들리고, 반올림 경계(3.5%)에서 3%↔4%로 깜빡이므로 알림 기준으로 쓰지 않는다.
 // 단계는 드물게 바뀌고 바뀌면 범위가 크게 뛴다(2단계 2~4% → 3단계 8~25%).
 // 실제 사건(발사 속보·민방위 경보·철수 권고)은 단계와 상관없이 지금처럼 바로 알린다 (policy.ts).
+import { buildEvent } from "./correlate.js";
+import { briefEvent } from "./brief.js";
 import { MOVES_AT, RUBRIC_VERSION, SIGNS_AT } from "./rubric.js";
 import { refreezeHeld, setReportHeld, addChangeReport, addNoteReport, addTestReport } from "./reports.js";
 import { OFFICIAL_KEY } from "./official.js";
@@ -406,4 +408,26 @@ export async function reopenApproval(store: Store, id: string): Promise<{ ok: bo
   delete a.decidedAt;
   await store.setKv(APPROVALS_KEY, JSON.stringify(list));
   return { ok: true, approval: a };
+}
+
+
+/**
+ * 운영자가 고른 사건으로 손님 알림 승인 요청을 만든다 (12/9 사용자: 미확인으로 분류돼 자동 요청이 안 생긴 실제 발사를 손님에게 알리려고).
+ * 사건의 근거는 지금 규칙으로 다시 묶어 확인 여부·제목을 다시 계산한다. 손님에게는 승인 전까지 가지 않는다.
+ */
+export async function requestEventApproval(store: Store, env: PushEnv & { DASHBOARD_URL?: string }, w: WarRisk, e: CrisisEvent, now: number, fetchImpl: typeof fetch = fetch, full?: Record<string, unknown>): Promise<{ ok: boolean; error?: string; approval?: Approval }> {
+  const ev = buildEvent(e.group, e.evidence ?? []);
+  const p = postable({ ...ev, id: e.id, evidence: e.evidence });
+  if (!briefEvent(ev, e.evidence ?? []).isProvocation) return { ok: false, error: "북한의 실제 발사·사격으로 보이지 않는 사건" };
+  const raw = await store.getKv(PHASE_STATE_KEY);
+  const prev = raw ? (JSON.parse(raw) as PhaseNotifyState & { rule?: number }) : ({ phase: w.phase, at: now } as PhaseNotifyState);
+  const day = kstDay(now);
+  if ((prev.evDay === day ? prev.evIds ?? [] : []).includes(e.id)) return { ok: false, error: "이 사건은 오늘 이미 손님 알림으로 다뤘어요" };
+  const title = `${p.headline}${p.unconfirmed ? " (속보·확인 중)" : ""} · 단계는 그대로 ${w.phase}단계`;
+  const report = await addNoteReport(store, w, now, title, "up", full).catch(() => undefined);
+  const url = env.DASHBOARD_URL ? (report ? `${env.DASHBOARD_URL}/me?r=${report.id}` : `${env.DASHBOARD_URL}/me`) : undefined;
+  const body = [`전쟁 위험 단계는 그대로 ${w.phase}단계 ${w.phaseLabel}예요.`, counts(w), url ? `리포트 : ${url}` : ""].filter(Boolean).join("\n");
+  await holdForApproval(store, env, { title, body, priority: 3, url, reportId: report?.id, eventId: `cust:${e.id}` }, now, fetchImpl);
+  await store.setKv(PHASE_STATE_KEY, JSON.stringify({ ...prev, evDay: day, evIds: [...(prev.evDay === day ? prev.evIds ?? [] : []), e.id] }));
+  return { ok: true, approval: (await loadApprovals(store)).slice(-1)[0] };
 }

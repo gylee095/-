@@ -24,7 +24,7 @@ export function navwarnMetrics(rows: any[], now = Date.now()): Metric[] {
   const rated = fresh.map((r) => ({ r, a: (r.jcg as JcgAssessment | undefined) ?? assessText(String(r.text ?? ""), String(r.title ?? "")) }));
   const korea = rated.filter((x) => x.a.korea);
   // 중국이 서해(산둥 앞바다)에서 쏘는 로켓도 '서해 발사 경보'로 나온다 — 북한으로 볼 만한 것만 '발사 예고'로 센다
-  const nk = korea.filter((x) => x.a.nkLikely);
+  const nk = korea.filter((x) => x.a.nkLikely && !x.a.after); // 쏜 뒤의 안내는 '발사 준비'가 아니다 (12/9)
   const otherLaunch = korea.filter((x) => x.a.launch && !x.a.nkLikely);
   const ref = (r: any) => `${r.navArea === "P" ? "HYDROPAC" : `NAVAREA ${r.navArea}`} ${r.msgNumber}/${String(r.msgYear).slice(-2)}`;
   const head = (r: any) => (r.title ?? String(r.text ?? "").split("\n").slice(0, 4).join(" ")).slice(0, 160);
@@ -115,7 +115,12 @@ export interface JcgAssessment {
   launch: boolean;
   /** 북한 이름이 나오거나 낙하 구역이 북한 발사 경로에 있음 */
   nkLikely: boolean;
+  /** 이미 쏜 뒤의 안내 ('LAUNCHED FROM NORTH KOREA'·'POSSIBLY LANDED') — 예고가 아니다 (12/9) */
+  after?: "launched" | "landed";
 }
+/** 12/9: 해상보안청은 북한이 쏜 직후 '북한에서 탄도미사일 가능성 물체 발사'(0541)·'낙하한 듯'(0542)을 낸다. 발사 예고처럼 낙하 구역이 있는 경보가 아니다 */
+const AFTER_LANDED_RE = /POSSIBLY LANDED|HAS LANDED|落下した/i;
+const AFTER_LAUNCH_RE = /LAUNCHED FROM NORTH KOREA|BALLISTIC MISSILE LAUNCHED|発射された|弾道ミサイルの可能性があるものを発射/i;
 
 export function assessText(text: string, title = ""): JcgAssessment {
   const body = text.replace(/CANCEL THIS MSG[^\n]*/gi, "");
@@ -123,7 +128,8 @@ export function assessText(text: string, title = ""): JcgAssessment {
   const korea = KOREA_WATERS_RE.test(body) || /黄海|日本海|朝鮮|韓国|対馬|済州/.test(title) || pts.some(inKoreaSeas);
   const launch = LAUNCH_RE.test(body) || LAUNCH_RE.test(title);
   const nkLikely = launch && (NK_NAME_RE.test(body) || NK_NAME_RE.test(title) || pts.some(inNkDropZone));
-  return { korea, launch, nkLikely };
+  const after = nkLikely ? (AFTER_LANDED_RE.test(body) ? "landed" : AFTER_LAUNCH_RE.test(body) ? "launched" : undefined) : undefined;
+  return { korea, launch, nkLikely, ...(after ? { after } : {}) };
 }
 
 export const assessJcg = (w: JcgWarning): JcgAssessment => assessText(w.text, w.title);
@@ -185,8 +191,9 @@ export function jcgSignals(ws: JcgWarning[], now: number): Signal[] {
       id: `jcg_navarea:${w.tana}`,
       source: "nga_msi",
       sourceKind: "official",
-      category: "launch_notice",
-      title: `항행경보 NAVAREA XI ${w.number}/${w.tana.slice(0, 2)} (일본 해상보안청): ${w.title}${a.nkLikely ? " — 북한 발사 경로의 낙하 구역" : ""}`,
+      // 쏜 뒤의 안내는 발사 사건의 1차 근거다(일본 정부 기관의 확인) — 발사 예고·낙하 구역으로 적지 않는다 (12/9)
+      category: a.after ? "missile" : "launch_notice",
+      title: a.after ? `일본 해상보안청 경보 ${w.number}/${w.tana.slice(0, 2)}: 북한에서 탄도미사일 가능성 물체 발사${a.after === "landed" ? " — 낙하 추정" : ""}` : `항행경보 NAVAREA XI ${w.number}/${w.tana.slice(0, 2)} (일본 해상보안청): ${w.title}${a.nkLikely ? " — 북한 발사 경로의 낙하 구역" : ""}`,
       summary: `${head} ${w.text.replace(/\s+/g, " ").slice(0, 260)}`.trim(),
       url: jcgBodyUrl(w.tana),
       lat: c?.lat,

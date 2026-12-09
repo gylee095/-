@@ -33,6 +33,8 @@ export const BASE_SEVERITY: Record<Category, number> = {
 interface Rule {
   category: Category;
   re: RegExp;
+  /** 같은 낱말이지만 그 사건이 아닌 쓰임 — 제목에 있으면 이 종류가 아니다 */
+  not?: RegExp;
   severity?: number;
 }
 
@@ -48,7 +50,8 @@ const RULES: Rule[] = [
   // 주변국 군용기의 KADIZ 진입·영공 침범 (2026-11-17: 합참 "러 군용기 여러 대 KADIZ 진입 후 이탈" 을 놓쳤다 — 제목에 '북한'도 '미사일'도 없어 어느 규칙에도 안 걸렸다).
   // '방공식별구역'만으로는 대만·일본 것일 수 있어 한국 것임이 드러나야 한다. 미사일 규칙보다 앞에 둔다.
   { category: "air_incursion", re: AIR_INCURSION_RE },
-  { category: "nuclear_test", re: /핵\s*실험|nuclear (test|explosion|detonation)/i },
+  // 12/9: "中, 北핵실험 전문가 미국인 지진학자 기소"가 '풍계리 얕은 지진'이 됐다 — 사람·재판·제재·협상 이야기는 핵실험 사건이 아니다
+  { category: "nuclear_test", re: /핵\s*실험|nuclear (test|explosion|detonation)/i, not: /전문가|학자|기소|재판|선고|체포|제재|협상|회담|보고서|분석|전망|우려|가능성\s*낮|expert|scientist|indict|sanction|talks|report/i },
   { category: "artillery", re: /포격|포탄|해안포|방사포|artillery|shelling/i },
   { category: "missile", re: /탄도\s*미사일|미사일|발사체|ballistic missile|\bmissile\b|\bICBM\b|\bSLBM\b/i },
   { category: "launch_notice", re: /ROCKET (LAUNCH|OPERATIONS)|SPACE DEBRIS|SATELLITE LAUNCH|MISSILE (FIRING|LAUNCH)|위성\s*발사|발사\s*예고/i },
@@ -155,6 +158,7 @@ export function classifyText(text: string, opts: { requireRegion?: boolean } = {
   for (const r of RULES) {
     const m = r.re.exec(text);
     if (!m) continue;
+    if (r.not && r.not.test(text)) continue;
     // 대만·일본의 방공식별구역 기사(중국 군용기의 대만 ADIZ 진입은 거의 날마다 있다)는 한국 것이 아니다
     if (r.category === "air_incursion" && !/KADIZ|카디즈|한국|우리|독도|합참/i.test(text) && /대만|타이완|臺|台|일본|日|Taiwan|Japan/i.test(text)) continue;
     // '북한' 언급만 있는 기타 안내는 지역 키워드가 곧 매칭이므로 별도 필터 불필요

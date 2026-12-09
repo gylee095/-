@@ -706,13 +706,22 @@ async function route(req: Request, url: URL, env: Env, store: D1Store): Promise<
     // 손님 알림 승인·거절 (12/1) — 운영자 열쇠가 있어야 한다
     const body = (await req.json().catch(() => ({}))) as { id?: string; send?: boolean; refresh?: boolean; reopen?: boolean };
     if (!body.id) return json({ error: "id 필요" }, 400);
+    if ((body as { event?: string }).event) {
+      // 운영자가 고른 사건으로 손님 알림 승인 요청 만들기 (12/9) — 손님에게는 승인 전까지 가지 않는다
+      const eid = String((body as { event?: string }).event);
+      const st = await buildState(store, Date.now() - 72 * 3600_000, env.DISABLED_SOURCES);
+      const e = (await store.getEvents(Date.now() - 72 * 3600_000)).find((x) => x.id === eid);
+      if (!e) return json({ ok: false, error: "없는 사건" }, 404);
+      const { requestEventApproval } = await import("../core/phasealert.js");
+      return json(await requestEventApproval(store, env, st.warRisk.live, e, Date.now(), fetch, freezeState(st as unknown as Record<string, unknown>)));
+    }
     if (body.reopen) {
       // '보내지 않음'을 다시 승인 대기로 (12/1: 배포 직후 옛 코드가 '다시 만들기' 요청을 '보내지 않기'로 처리했다). 손님에게 안 간 것만
       const { reopenApproval } = await import("../core/phasealert.js");
       return json(await reopenApproval(store, body.id));
     }
     // 보내기·보내지 않기는 send 가 true/false 로 분명할 때만 처리한다 — 모르는 요청이 '보내지 않기'로 처리되지 않게
-    if (!body.refresh && typeof body.send !== "boolean") return json({ error: "send(true/false)·refresh·reopen 중 하나가 필요" }, 400);
+    if (!body.refresh && typeof body.send !== "boolean") return json({ error: "send(true/false)·refresh·reopen·event 중 하나가 필요" }, 400);
     if (body.refresh) {
       // 지금 상태로 다시 얼리기 (12/1) — 오류를 고친 뒤 보낼 화면을 새로 만든다. 손님에게는 아무것도 가지 않는다
       const st = await buildState(store, Date.now() - 168 * 3600_000, env.DISABLED_SOURCES);

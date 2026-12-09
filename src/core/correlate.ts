@@ -121,6 +121,8 @@ export function buildEvent(group: string, sigs: Signal[]): CrisisEvent {
   if (live.some((s) => s.sourceKind === "official" && !s.drill)) status = "CONFIRMED";
   else if (primary.length > 0 && providers.size >= 2) status = "CORROBORATED";
   else if (basis === "official_quote" && quotingOutlets.size >= 2) status = "CORROBORATED";
+  // 서로 다른 나라 정부의 발표를 인용했으면(합참 + 일본 정부 등) 같은 언론사로 들어왔어도 교차확인이다 (12/9: 연합뉴스가 합참과 교도(일본 정부)를 둘 다 전해 '한 언론사'로 세어져 미확인이 됐다)
+  else if (basis === "official_quote" && authoritiesOf(media.filter((s) => !s.retraction)).size >= 2) status = "CORROBORATED";
 
   const scored = primary.length ? primary : quoting.length ? quoting : sigs;
   const base = Math.max(0, ...scored.map((s) => s.severity));
@@ -154,4 +156,16 @@ export function buildEvent(group: string, sigs: Signal[]): CrisisEvent {
     lat: located?.lat,
     lon: located?.lon,
   };
+}
+
+
+/** 인용한 정부 기관의 나라: 한국(합참·국방부·軍)·일본(日·방위성·교도)·미국(美·인도태평양사령부) */
+export function authoritiesOf(sigs: Pick<Signal, "title">[]): Set<string> {
+  const out = new Set<string>();
+  for (const s of sigs) {
+    if (/합참|합동참모|국방부|軍\b|軍 |\b군\s*"|JCS|South Korea'?s military/i.test(s.title)) out.add("kr");
+    if (/日\s|日 "|日"|일본\s*(정부|방위성|총리|해상보안청)|방위성|교도|NHK|Japan'?s (defense|coast guard|government)/i.test(s.title)) out.add("jp");
+    if (/美\s|美 "|미국\s*(정부|국방부)|인도태평양사령부|INDOPACOM|Pentagon/i.test(s.title)) out.add("us");
+  }
+  return out;
 }

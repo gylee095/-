@@ -50,7 +50,7 @@ describe("운영자가 고른 사건으로 승인 요청 (12/9)", () => {
     expect(r.ok).toBe(true);
     expect(r.approval!.title).toBe("북한, 탄도미사일 추정 발사 → 동해 · 일본 EEZ 밖 추정 · 단계는 그대로 2단계");
     expect(calls).toHaveLength(1);
-    expect(calls[0].title).toMatch(/^🔔 승인 요청 · 손님 알림: /);
+    expect(calls[0].title).toMatch(/^👤 나에게만 · 🔔 승인 요청 · 손님 알림: /);
     expect((await requestEventApproval(store, env2, w, e, now + 60_000, f)).ok).toBe(false);
     expect((await loadApprovals(store)).filter((a) => a.status === "pending")).toHaveLength(1);
   });

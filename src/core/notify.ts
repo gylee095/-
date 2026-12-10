@@ -65,8 +65,16 @@ export function useNtfy(env: PushEnv): boolean {
   return !others;
 }
 
+/** 운영자에게만 가는 알림의 표시 (12/10 사용자: "나한테 오는 거면 나한테만 오는 거라고 적어. 오해 못 하게") — 잠금화면 제목 첫머리와 본문 첫 줄 */
+export const OWNER_ONLY_TAG = "👤 나에게만";
+export function markOwnerOnly(msg: PushMessage): PushMessage {
+  if ((msg.audience ?? "owner") !== "owner" || msg.title.startsWith(OWNER_ONLY_TAG)) return msg;
+  return { ...msg, title: `${OWNER_ONLY_TAG} · ${msg.title}`, body: `손님에게는 가지 않은 알림이에요 (운영자에게만).\n${msg.body}` };
+}
+
 export async function sendPush(env: PushEnv, msg: PushMessage, fetchImpl: typeof fetch = fetch, store?: Pick<Store, "getKv" | "setKv">): Promise<PushResult[]> {
   const tasks: Promise<PushResult>[] = [];
+  msg = markOwnerOnly(msg);
   // 운영자 알림은 실시간 대시보드가 아니라 '보낸 그 순간의 화면'으로 연결한다 (11/6) — 고객 단계 알림(all)은 리포트로 이미 그렇다
   if ((msg.audience ?? "owner") === "owner" && store && env.DASHBOARD_URL && msg.url && /\/ops(?:$|[#?])/.test(msg.url)) {
     try {

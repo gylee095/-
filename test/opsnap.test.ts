@@ -27,7 +27,7 @@ describe("운영자 알림 링크 = 그때 화면", () => {
     expect(m![2]).toBe(await snapSig(env.KEW_SECRET, m![1]));
     expect(sent[0].message).toContain(`알림 보기 : ${click}`);
     expect(await loadFull(store, m![1])).toEqual({ warRisk: { phase: 2 }, board: [] });
-    expect(JSON.parse((await store.getKv(OPSNAP_PREFIX + m![1]))!).title).toBe("주의 · 북한 발사");
+    expect(JSON.parse((await store.getKv(OPSNAP_PREFIX + m![1]))!).title).toBe("👤 나에게만 · 주의 · 북한 발사");
     expect((await loadOpsSnaps(store)).map((x) => x.id)).toEqual([m![1]]); // 운영자 알림 목록에 쌓인다
   });
 

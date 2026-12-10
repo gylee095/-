@@ -231,7 +231,7 @@ describe("알림 본문은 셋 다 같은 모양: 상황(어제 대비) · 무�
     await notifyPhaseChange(store, env2, w(3), NOW + 10 * MIN, f);
     // 12/1: 손님 알림은 먼저 운영자에게 승인 요청만 간다 — 손님 알림함에도 아직 안 보인다
     expect(calls).toHaveLength(1);
-    expect(calls[0].title).toMatch(/^🔔 승인 요청 · 손님 알림: /);
+    expect(calls[0].title).toMatch(/^👤 나에게만 · 🔔 승인 요청 · 손님 알림: /);
     expect(calls[0].url).toBe("https://kew.example/ops/app");
     const { loadApprovals, decideApproval } = await import("../src/core/phasealert.js");
     const { loadReports, visibleReports } = await import("../src/core/reports.js");

@@ -20,7 +20,7 @@ describe("푸시 채널", () => {
     const r = await sendPush({ NTFY_TOPIC: "t" }, msg, f);
     expect(r[0]).toMatchObject({ channel: "ntfy", ok: true });
     expect(calls).toHaveLength(2);
-    expect(calls[1].body.title).toBe(msg.title);
+    expect(calls[1].body.title).toBe(`👤 나에게만 · ${msg.title}`); // 12/10: 운영자에게만 가는 알림은 첫머리에 표시
     expect(calls[1].body.topic).toBe("t");
   });
   it("ntfy(계정 토큰)가 계속 429 면 실패 사유에 안내를 붙이고, Telegram 이 성공하면 전체는 성공", async () => {
@@ -60,7 +60,7 @@ describe("Bark 채널", () => {
     expect(calls[0].url).toBe("https://api.day.app/push");
     expect(calls[0].body.device_key).toBe("abc");
     expect(calls[0].body.level).toBe("critical");
-    expect(calls[0].body.title).toBe(msg.title);
+    expect(calls[0].body.title).toBe(`👤 나에게만 · ${msg.title}`);
   });
   it("HTTP 200 이어도 본문 code 가 400 이면 실패로 본다", async () => {
     const f = (async () => new Response(JSON.stringify({ code: 400, message: "device key invalid" }), { status: 200 })) as unknown as typeof fetch;
@@ -74,5 +74,17 @@ describe("Bark 채널", () => {
     const r = await sendPush({ NTFY_TOPIC: "t" }, msg, f);
     expect(n).toBe(4);
     expect(r[0].ok).toBe(false);
+  });
+});
+
+describe("운영자에게만 가는 알림 표시 (12/10)", async () => {
+  const { markOwnerOnly } = await import("../src/core/notify.js");
+  it("운영자 알림은 '👤 나에게만'으로 시작하고 본문 첫 줄에 손님에게 안 갔다고 적는다 · 손님 알림(all)은 그대로", () => {
+    const o = markOwnerOnly({ title: "주의 · 북한 발사", body: "본문", priority: 3 });
+    expect(o.title).toBe("👤 나에게만 · 주의 · 북한 발사");
+    expect(o.body.split("\n")[0]).toBe("손님에게는 가지 않은 알림이에요 (운영자에게만).");
+    expect(markOwnerOnly(o)).toEqual(o); // 두 번 붙지 않는다
+    const c = markOwnerOnly({ title: "2단계 긴장 15%", body: "본문", priority: 3, audience: "all" });
+    expect(c.title).toBe("2단계 긴장 15%");
   });
 });

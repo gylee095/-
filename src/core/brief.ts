@@ -27,6 +27,8 @@ export interface EventBrief {
   danger: { level: 1 | 2 | 3 | 4 | 5; label: string; reason: string };
   /** 사건 기준 시각 (발생 > 공개 > 감지) */
   at: number;
+  /** 언론 보도만 있고 교차확인도 안 된 사건 (12/14) — 경보 단어 항목을 절반만 켠다 */
+  unconfirmed?: boolean;
   /** 한반도 연관도 0~3 (relevance.ts) — 상태를 만들 때 붙는다. relBy: 낱말로 매긴 임시(auto)인지 분석관 판단(analyst)인지 */
   rel?: 0 | 1 | 2 | 3;
   relBy?: "auto" | "analyst";
@@ -267,6 +269,7 @@ export function briefEvent(e: CrisisEvent, signals: Signal[]): EventBrief {
     distanceKm,
     apogeeKm,
     danger: { level, label: DANGER_LABEL[level], reason },
+    ...(e.basis === "media" && e.status === "UNVERIFIED" ? { unconfirmed: true } : {}),
     at,
     latest,
     ...(evacuation ? { evacuation } : {}),

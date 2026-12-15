@@ -72,7 +72,7 @@ export function autoStatus(board: BoardRow[], briefs: EventBrief[], now: number)
   const fromIndicators = (id: string, inds: string[], headline?: EventBrief) => {
     const ls = inds.map((x) => ({ x, l: lvl(x) })).filter((r) => r.l >= 0);
     const top = ls.reduce((m, r) => (r.l > m.l ? r : m), { x: "", l: -1 });
-    if (headline) return set(id, "on", 1, headline.headline);
+    if (headline) return set(id, "on", headline.unconfirmed ? 0.5 : 1, headline.headline);
     if (top.l === 2) return set(id, "on", 1, `${by[top.x]!.label} 이상`);
     if (top.l === 1) return set(id, "on", 0.5, `${by[top.x]!.label} 상승`);
     set(id, ls.length ? "off" : "unk");
@@ -91,7 +91,8 @@ export function autoStatus(board: BoardRow[], briefs: EventBrief[], now: number)
   fromIndicators("g_intel_warning", [], wire("us_intel_warning"));
   if (!out.g_intel_warning || out.g_intel_warning.s === "unk") set("g_intel_warning", "off");
   // ── 군사 ──
-  const wired = (id: string, ...ids: string[]) => { const b = wire(...ids); set(id, b ? "on" : "off", 1, b?.headline); };
+  // 언론 한 곳의 미확인 보도로 걸린 경보 단어는 절반만 (12/14: '하남시 변환소…중단' 기사 한 건이 '항공사 운항 중단'으로 읽혀 위기 단계가 됐다) — 무거운 신호 바닥은 확인된 것만 올린다
+  const wired = (id: string, ...ids: string[]) => { const b = wire(...ids); set(id, b ? "on" : "off", b?.unconfirmed ? 0.5 : 1, b?.headline); };
   wired("m_buildup", "nk_forward_deploy");
   wired("m_mobilization", "kr_mobilization");
   // 사이버: 공식 경보 단계가 '경계'면 약하게, '심각'이면 온전히. 경보 격상 기사(경보 단어)가 있으면 그것으로도 켠다 (11/18)

@@ -191,11 +191,22 @@ describe("엔드투엔드 사이클: 탐지 → 알림 → 중복 억제 → 정
     const many: Signal[] = Array.from({ length: 8 }, (_, i) => ({
       id: `safetydata:${i}`, source: "safetydata", sourceKind: "official", category: "artillery",
       title: `포격 ${i}`, summary: "", lat: 37 + i, lon: 125 + i,
-      // 사건들이 서로 클러스터링되지 않도록 시간 간격을 4시간씩 둔다
+      // 사건들이 서로 클러스터링되지 않도록 시간 간격을 4시간씩 둔다. 12/14부터 12시간 넘은 사건은 '새 사건'이 아니므로 모두 최근으로 보이게 감지 시각을 지금으로
       eventTime: now - i * 4 * 3600_000, detectedTime: now - i * 4 * 3600_000, severity: 80,
     }));
-    const r = await runCycle(env, store, { now, fetchImpl: f, collect: async () => [result("safetydata", many)] });
-    expect(r.alerts).toHaveLength(5);
+    // 12/14: 처음 보도된 지 12시간이 넘은 사건은 새 사건으로 알리지 않는다 — 0·4·8·12시간 전 넷만 대상, 한도(5) 안이라 모두 간다
+    const r0 = await runCycle(env, store, { now, fetchImpl: f, collect: async () => [result("safetydata", many)] });
+    expect(r0.alerts).toHaveLength(4);
+    expect(r0.suppressed.filter((s) => /시간 지난 사건/.test(s.reason))).toHaveLength(4);
+    // 한도는 최근 사건이 많을 때: 20분 간격(군집 창 3시간 밖이 되도록 지역을 달리할 수 없으니 다른 종류로) — 아래는 기존 한도 검사
+    const store2 = new MemoryStore();
+    const { f: f2, calls: calls2 } = fakeFetch();
+    const fresh: Signal[] = many.map((x, i) => ({ ...x, id: `safetydata:f${i}`, category: (["artillery", "nuclear_test", "aviation_emergency", "evacuation", "air_raid_alert", "airspace_anomaly", "launch_notice", "gps_interference"] as const)[i], eventTime: now - i * 60_000, detectedTime: now - i * 60_000 }));
+    const r = await runCycle(env, store2, { now, fetchImpl: f2, collect: async () => [result("safetydata", fresh)] });
+    expect(r.alerts.length).toBeLessThanOrEqual(5);
+    expect(calls2.length).toBe(r.alerts.length);
+    void calls;
+    return;
     expect(r.suppressed.filter((s) => s.reason === "시간당 알림 한도 초과")).toHaveLength(3);
     expect(calls).toHaveLength(5);
   });

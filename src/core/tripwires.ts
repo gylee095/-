@@ -56,7 +56,8 @@ export const TRIPWIRES: Tripwire[] = [
     why: "2021년 11월~2022년 2월 미국은 기밀을 풀어 러시아의 침공 계획을 공개 경고했고, 2월 18일 '푸틴이 결정했다'고 밝힌 엿새 뒤 침공이 시작됐다." },
   // ── 돈과 사람이 실제로 빠지는 행동 ──
   { id: "airlines_suspend", label: "외국 항공사 한국 운항 중단", domain: "money", level: 2,
-    re: /(항공사|항공|에어라인|airlines?).{0,25}(인천|김포|서울|한국|korea|seoul|incheon).{0,20}(운항|노선|취항|flights?).{0,10}(중단|중지|취소|suspend|cancel|halt)|(인천|김포|서울|한국|korea|seoul).{0,10}(행|노선|flights?).{0,15}(운항\s*)?(중단|중지|suspend|halt)/i,
+    re: /(항공사|항공|에어라인|airlines?).{0,25}(인천|김포|서울|한국|korea|seoul|incheon).{0,20}(운항|노선|취항|flights?).{0,10}(중단|중지|취소|suspend|cancel|halt)|(인천|김포|서울|한국)(행|\s*노선)\s*(항공편|여객기|노선)?.{0,15}운항\s*(중단|중지)|(flights?|service) to (seoul|incheon|korea).{0,20}(suspend|halt|cancel)|(suspend|halt|cancel)\w*\s+(all\s+)?(flights?|service)\s+to\s+(seoul|incheon|south korea|korea)/i,
+    // 12/14: "하남시, 동서울변환소 증설 강행 방침에 유감…'중단해야'"가 걸렸다('서울' + 강'행' + '중단'). 그 뒤로 '행'은 도시 바로 뒤만, 운항이라는 말이 있어야 한다
     why: "2022년 2월 12일, 침공 12일 전 KLM 이 우크라이나 운항을 중단했다. 보험사가 전쟁 위험을 받지 않으면 항공사가 먼저 빠진다." },
   { id: "war_insurance", label: "한국 해역 선박 전쟁보험 위험지역 지정", domain: "money", level: 2,
     re: /(전쟁\s*(위험\s*)?보험|war[- ]risk|Joint War Committee|JWC|listed area).{0,30}(한국|한반도|부산|서해|동해|korea|busan|yellow sea)|(한국|한반도|부산|korea|busan).{0,30}(전쟁\s*(위험\s*)?보험|war[- ]risk|listed area)/i,

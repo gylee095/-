@@ -17,6 +17,11 @@ const RESEND_SEVERITY_JUMP = 15;
 export const MAX_SEND_RETRIES = 3;
 /** 처음 감지했을 때 이미 이만큼 지난 사건은 '새 사건'으로 알리지 않는다 (재배포·장애 복구 시 과거 기사 폭주 방지) */
 export const STALE_MS = 6 * 3600_000;
+/**
+ * 처음 보도된 지 이만큼 지난 사건은 '새 사건'으로 알리지 않는다 (12/12·12/13: 12/9·12/10 발사를 사흘 뒤에 다시 알렸다 —
+ * 사흘 묶음 창에서 가장 이른 기사가 빠지면 남은 기사들이 다른 번호의 사건으로 다시 묶여 '새 사건'이 됐다)
+ */
+export const NEW_MAX_AGE_MS = 12 * 3600_000;
 
 export type AlertKind = "new" | "upgrade" | "correction";
 
@@ -51,6 +56,7 @@ export function decideAlerts(events: CrisisEvent[], history: AlertRecord[], now 
     else if (e.drill) reason = "훈련 발령";
     else if (e.retracted) reason = "오발령/해제 메시지";
     else if (!prev && e.firstDetectedTime - origin > STALE_MS) reason = `최초 감지 시점에 이미 ${Math.round((e.firstDetectedTime - origin) / 3600_000)}시간 지난 사건`;
+    else if (!prev && now - origin > NEW_MAX_AGE_MS) reason = `처음 보도된 지 ${Math.round((now - origin) / 3600_000)}시간 지난 사건 — 이미 알렸거나 새 일이 아님`;
     else if (e.severity < thresholdFor(e)) reason = `심각도 ${e.severity} < ${e.status} 임계값 ${thresholdFor(e)}`;
     else if (!prev && (failures.get(e.id) ?? 0) >= MAX_SEND_RETRIES) reason = `발송 ${MAX_SEND_RETRIES}회 실패 — 푸시 설정 확인 필요`;
     else if (!prev) decision = { event: e, kind: "new", reason: "신규 중요 사건" };

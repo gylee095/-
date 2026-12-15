@@ -169,3 +169,103 @@ export function authoritiesOf(sigs: Pick<Signal, "title">[]): Set<string> {
   }
   return out;
 }
+
+/** 사건 번호 → 그 사건을 이룬 신호 번호들 (지난 실행의 묶음 — 번호를 이어 쓰는 데 쓴다) */
+export type EventMembers = Record<string, string[]>;
+export const EVENT_MEMBERS_KEY = "events:members";
+
+/**
+ * 묶음이 바뀌어도 사건 번호를 잇는다 (2026-12-15, docs/INDICATORS.md 0.45).
+ * correlate 는 매번 사흘 창 안의 신호를 처음부터 다시 묶고 번호를 가장 이른 신호에서 만든다 — 가장 이른 기사가 창 밖으로 빠지면
+ * 남은 기사들이 새 번호의 사건이 됐다(12/9 발사 하나가 5~8개 사건). 지난 실행에서 같은 신호를 가졌던 사건의 번호를 그대로 쓴다.
+ * - 제 번호가 이미 지난 묶음에 있으면(평소) 그대로. 아니면 신호가 가장 많이 겹치는 지난 사건의 번호(한 번만 쓴다).
+ * - aging: 새 신호 없이 지난 묶음의 일부만 남은 사건(창 밖으로 빠지는 중) — 저장된 온전한 기록을 덮어쓰지 않는다.
+ * - 1개짜리 사건은 기억하지 않는다(그 신호가 빠지면 사건도 없어진다).
+ */
+export function keepEventIds(events: CrisisEvent[], prev: EventMembers): { events: CrisisEvent[]; members: EventMembers; aging: Set<string> } {
+  const owner = new Map<string, string>();
+  for (const [id, sigs] of Object.entries(prev)) for (const s of sigs) if (!owner.has(s)) owner.set(s, id);
+  const claimed = new Set<string>();
+  const overlap = (e: CrisisEvent) => {
+    const n = new Map<string, number>();
+    for (const s of e.signalIds) {
+      const o = owner.get(s);
+      if (o) n.set(o, (n.get(o) ?? 0) + 1);
+    }
+    return n;
+  };
+  const counts = new Map(events.map((e) => [e, overlap(e)]));
+  // 제 번호를 지난 묶음에서 그대로 찾은 사건이 먼저 번호를 갖는다
+  for (const e of events) if (counts.get(e)!.has(e.id)) claimed.add(e.id);
+  const byTime = [...events].sort((a, b) => a.firstDetectedTime - b.firstDetectedTime || a.id.localeCompare(b.id));
+  for (const e of byTime) {
+    if (claimed.has(e.id) && counts.get(e)!.has(e.id)) continue;
+    const best = [...counts.get(e)!].filter(([id]) => !claimed.has(id)).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0];
+    if (best) {
+      e.id = best[0];
+      claimed.add(best[0]);
+    }
+  }
+  const members: EventMembers = {};
+  const aging = new Set<string>();
+  for (const e of events) {
+    const before = prev[e.id];
+    if (before) {
+      const had = new Set(before);
+      if (e.signalIds.every((s) => had.has(s)) && e.signalIds.length < before.length) aging.add(e.id);
+    }
+    const all = [...new Set([...(before ?? []), ...e.signalIds])];
+    if (all.length >= 2) members[e.id] = all;
+  }
+  return { events, members, aging };
+}
+
+/**
+ * 근거 신호가 겹치는 저장된 사건들을 하나로 접는다 — 0.45 이전에 다른 번호로 저장된 같은 발사(화면 '이전 주요 소식'의 중복).
+ * 가장 먼저 감지된 사건의 번호·최초 알림 시각을 남기고, 근거가 모두 있으면 합친 근거로 사건을 다시 만든다.
+ */
+export function foldOverlapping<T extends CrisisEvent>(events: T[]): T[] {
+  const sorted = [...events].sort((a, b) => a.firstDetectedTime - b.firstDetectedTime || a.id.localeCompare(b.id));
+  const groupOfSig = new Map<string, T[]>();
+  const groups: T[][] = [];
+  for (const e of sorted) {
+    let g: T[] | undefined;
+    for (const s of e.signalIds) {
+      const h = groupOfSig.get(s);
+      if (h && h !== g) {
+        if (!g) g = h;
+        else {
+          // 두 묶음을 잇는 사건 — 하나로 합친다
+          g.push(...h);
+          for (const x of h) for (const t of x.signalIds) groupOfSig.set(t, g);
+          groups.splice(groups.indexOf(h), 1);
+        }
+      }
+    }
+    if (!g) groups.push((g = []));
+    g.push(e);
+    for (const s of e.signalIds) groupOfSig.set(s, g);
+  }
+  return groups.map((g) => {
+    if (g.length === 1) return g[0];
+    g.sort((a, b) => a.firstDetectedTime - b.firstDetectedTime || a.id.localeCompare(b.id));
+    const first = g[0];
+    const alerted = g.map((e) => e.alertedTime).filter((x): x is number => x !== undefined);
+    const alertedTime = alerted.length ? Math.min(...alerted) : undefined;
+    const signalIds = [...new Set(g.flatMap((e) => e.signalIds))];
+    const evidence = new Map<string, Signal>();
+    for (const e of g) for (const s of e.evidence ?? []) evidence.set(s.id, s);
+    const ids = new Set(signalIds);
+    const complete = signalIds.every((id) => evidence.has(id)) && first.group in GROUPS;
+    const base = complete ? buildEvent(first.group, [...evidence.values()].filter((s) => ids.has(s.id))) : first;
+    return {
+      ...first,
+      ...base,
+      id: first.id,
+      signalIds,
+      firstDetectedTime: Math.min(...g.map((e) => e.firstDetectedTime)),
+      ...(alertedTime !== undefined ? { alertedTime } : {}),
+      ...(evidence.size ? { evidence: [...evidence.values()].sort((a, b) => signalTime(a) - signalTime(b)).slice(-60) } : {}),
+    } as T;
+  });
+}

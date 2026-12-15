@@ -6,6 +6,7 @@ import { compareWithYesterday, judgmentsFromNotes } from "./compare.js";
 import { loadSeries } from "./history.js";
 import { hourlySeries, latencyMetrics, type HourlyAgg } from "./pipeline.js";
 import { posture } from "./policy.js";
+import { foldOverlapping } from "./correlate.js";
 import { activeSources } from "./sources.js";
 import { isWideNet, koreaRelevance } from "./relevance.js";
 import { NEWS_ADDED_KEY, NEWS_JUDGED_KEY, addedAsEvents, applyJudgment, loadAdded, loadJudgments } from "./newsjudge.js";
@@ -85,7 +86,8 @@ export async function buildState(store: Store, since: number, disabledSources = 
   // 분석관이 직접 올린 사건을 같은 목록에 넣는다 (수집 규칙·그물에 안 걸린 뉴스)
   const addedNews = addedAsEvents(loadAdded(await store.getKv(NEWS_ADDED_KEY).catch(() => null), now).filter((a) => a.at >= since));
   const judged = { ...loadJudgments(await store.getKv(NEWS_JUDGED_KEY).catch(() => null), now), ...addedNews.judged };
-  const enriched = [...events, ...addedNews.events]
+  // 근거가 겹치는 저장된 사건(0.45 이전에 다른 번호로 저장된 같은 발사)은 하나로 접는다
+  const enriched = [...foldOverlapping(events), ...addedNews.events]
     .filter((e) => !isSensorGlitch(e))
     .map(({ evidence, ...e }) => {
       const sigs = evidence ?? [];

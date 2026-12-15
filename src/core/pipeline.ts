@@ -4,7 +4,7 @@ import type { CollectResult, CrisisEvent, Env, Metric, Reading, Signal } from ".
 import type { Store } from "./store.js";
 import { healthOf } from "./store.js";
 import { runCollectors } from "./collectors/index.js";
-import { correlate } from "./correlate.js";
+import { EVENT_MEMBERS_KEY, correlate, keepEventIds } from "./correlate.js";
 import { decideAlerts, formatAlert, posture, type AlertDecision } from "./policy.js";
 import { sendPush } from "./notify.js";
 import { INDICATORS, INDICATOR_BY_ID, addToDay, dayBaseline, evaluate, kstDay, slotKey, updateBaseline, type Baseline, type DayHistory } from "./indicators.js";
@@ -216,7 +216,10 @@ export async function runCycle(env: Env, store: Store, opts: CycleOptions = {}):
   }
 
   const signals = await store.getSignals(now - LOOKBACK_MS);
-  const events = correlate(signals);
+  // 묶음이 바뀌어도 사건 번호를 잇는다 (0.45 — 가장 이른 기사가 사흘 창 밖으로 빠지면 같은 발사가 새 번호의 사건이 되던 것)
+  const membersRaw = await store.getKv(EVENT_MEMBERS_KEY);
+  const kept = keepEventIds(correlate(signals), membersRaw ? JSON.parse(membersRaw) : {});
+  const events = kept.events;
   // 사건마다 근거 신호 사본을 붙여 둔다 — 대시보드·전쟁 모델이 신호 표를 다시 읽지 않도록
   const sigById = new Map(signals.map((s) => [s.id, s]));
   for (const e of events) e.evidence = e.signalIds.map((id) => sigById.get(id)).filter((x): x is Signal => !!x).slice(-60);
@@ -249,11 +252,18 @@ export async function runCycle(env: Env, store: Store, opts: CycleOptions = {}):
   const fpNow: Record<string, string> = {};
   const changed: CrisisEvent[] = [];
   for (const e of events) {
+    // 창 밖으로 빠지는 중인 사건(새 신호 없이 일부만 남음)은 저장된 온전한 기록을 그대로 둔다
+    if (kept.aging.has(e.id) && fpPrev[e.id] && !e.alertedTime) {
+      fpNow[e.id] = fpPrev[e.id];
+      continue;
+    }
     fpNow[e.id] = eventFingerprint(e);
     if (fpPrev[e.id] !== fpNow[e.id]) changed.push(e);
   }
   await store.putEvents(changed);
   if (changed.length || Object.keys(fpPrev).length !== events.length) await store.setKv("events:fp", JSON.stringify(fpNow));
+  const membersNow = JSON.stringify(kept.members);
+  if (membersNow !== membersRaw) await store.setKv(EVENT_MEMBERS_KEY, membersNow);
 
   // 패턴 탐지 (최신 관측값 전체 기준)
   const latestRaw = await store.getKv("readings");

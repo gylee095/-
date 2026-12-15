@@ -710,7 +710,8 @@ async function route(req: Request, url: URL, env: Env, store: D1Store): Promise<
       // 운영자가 고른 사건으로 손님 알림 승인 요청 만들기 (12/9) — 손님에게는 승인 전까지 가지 않는다
       const eid = String((body as { event?: string }).event);
       const st = await buildState(store, Date.now() - 72 * 3600_000, env.DISABLED_SOURCES);
-      const e = (await store.getEvents(Date.now() - 72 * 3600_000)).find((x) => x.id === eid);
+      const { foldOverlapping } = await import("../core/correlate.js");
+      const e = foldOverlapping(await store.getEvents(Date.now() - 72 * 3600_000)).find((x) => x.id === eid);
       if (!e) return json({ ok: false, error: "없는 사건" }, 404);
       const { requestEventApproval } = await import("../core/phasealert.js");
       return json(await requestEventApproval(store, env, st.warRisk.live, e, Date.now(), fetch, freezeState(st as unknown as Record<string, unknown>)));

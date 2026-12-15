@@ -217,7 +217,8 @@ export function registerIndicatorTools(server: McpServer, ctx: { env: Env; store
           const { meta, ...slim } = r;
           return abnormal ? { ...r, why: d.why, caveats: d.caveats, direction: d.direction } : { ...slim, direction: d.direction };
         }).filter((r) => !only_abnormal || r.stateCode === "elevated" || r.stateCode === "anomalous");
-        const events = await store.getEvents(now - 7 * 86400_000);
+        const { foldOverlapping } = await import("../core/correlate.js");
+        const events = foldOverlapping(await store.getEvents(now - 7 * 86400_000));
         const patterns = detectPatterns(readings, events, now);
         // 지난 24시간의 이상 구간: 지금은 정상이어도 잠깐 떴다 사라진 신호가 여기 남는다 — 분석관이 원인을 확인할 대상
         const { EPISODES_KEY, episodesBy, parseEpisodes } = await import("../core/episodes.js");

@@ -1,7 +1,7 @@
 // 고객 리포트 (2026-11-05): 결제한 사람은 대시보드를 아무 때나 보지 않는다. 단계가 바뀐 순간의 판정을 '리포트'로 얼려 두고,
 // 그 알림이 날짜별로 알림함에 쌓인다. 결제 직후에는 '가입 시점 리포트' 한 장을 바로 준다(빈 화면 방지).
 // 이유(사용자): 아무 때나 열어 보게 하면 "별로네"가 쌓여 환불로 간다. 4,900원이 "괜찮네"로 느껴지려면 울릴 때 확실한 한 장이 낫다.
-import type { Store } from "./store.js";
+import { updateJson, type KvStore, type Store } from "./store.js";
 import { fmtRiskPct, type WarRisk } from "./warrisk.js";
 
 export const REPORTS_KEY = "reports:list";
@@ -104,12 +104,14 @@ export async function loadReports(store: Pick<Store, "getKv">): Promise<Report[]
   return raw ? (JSON.parse(raw) as Report[]) : [];
 }
 
-async function appendReport(store: Pick<Store, "getKv" | "setKv">, r: Report): Promise<Report> {
-  const list = await loadReports(store);
+/** 리포트 목록을 고칠 때는 늘 이 길로 (12/17 점검): 목록을 통째로 덮어써, 결제 순간의 쓰기가 '승인 전 숨김'을 되돌릴 수 있었다 */
+const mutateReports = <R>(store: KvStore, fn: (list: Report[]) => { next?: Report[]; result: R }) => updateJson<Report[], R>(store, REPORTS_KEY, () => [], fn);
+
+/** 목록에 한 장 더한다. 그때 화면(full)이 있으면 목록보다 먼저 저장한다 — 목록에 보이는데 화면이 없는 순간이 없게 */
+async function appendReport(store: KvStore, r: Report, full?: Record<string, unknown>): Promise<Report> {
   const saved = { ...r, id: newId(r.at) };
-  list.push(saved);
-  await store.setKv(REPORTS_KEY, JSON.stringify(list.slice(-MAX_REPORTS)));
-  return saved;
+  if (full) await saveFull(store, saved.id, full);
+  return mutateReports(store, (list) => ({ next: [...list, saved].slice(-MAX_REPORTS), result: saved }));
 }
 
 // ── 대시보드 전체를 얼린다 (11/5): 리포트 목록 한 줄(요약)과 별개로, 그 순간의 대시보드 상태 전체를 따로 저장한다.
@@ -141,41 +143,39 @@ export async function saveCurrent(store: Pick<Store, "setKv">, w: RiskLike, now:
 /**
  * 단계 알림을 보낼 때: 그 순간의 리포트를 남긴다. 보내기가 실패해 다음 주기에 다시 보내도(최대 세 번) 같은 변화는 한 장만.
  */
-export async function addChangeReport(store: Pick<Store, "getKv" | "setKv">, w: RiskLike, from: number, now: number, full?: Record<string, unknown>): Promise<Report> {
+export async function addChangeReport(store: KvStore, w: RiskLike, from: number, now: number, full?: Record<string, unknown>, opts?: { held?: boolean }): Promise<Report> {
+  // 손님 알림용 리포트는 처음부터 숨긴 채(held) 만든다 (12/17 점검): 전에는 보이게 만든 뒤 따로 숨겨, 그 사이·숨기기 실패 때 승인 전 리포트가 손님 알림함에 보일 수 있었다.
+  // 숨긴 채 만드는 리포트는 다른 리포트를 다시 쓰지 않는다 — 이미 손님에게 간 리포트를 다시 숨기는 일이 없게
+  if (opts?.held) return appendReport(store, { ...reportFromRisk(w, now, "change", from), held: true }, full);
   const list = await loadReports(store);
   const last = [...list].reverse().find((r) => r.kind === "change");
-  if (last && last.from === from && last.phase === w.phase && now - last.at < 60 * 60_000) return last;
-  const r = await appendReport(store, reportFromRisk(w, now, "change", from));
-  if (full) await saveFull(store, r.id, full);
-  return r;
+  if (last && !last.held && last.from === from && last.phase === w.phase && now - last.at < 60 * 60_000) return last;
+  return appendReport(store, reportFromRisk(w, now, "change", from), full);
 }
 
 /**
  * 단계는 그대로인데 손님에게 알릴 일이 있을 때(큰 사건 · 눈에 띄는 상승 · 가라앉음)의 리포트 — 목록 한 줄은 알림 제목 그대로.
  * 같은 제목이 한 시간 안에 이미 있으면 그것을 쓴다(보내기 재시도).
  */
-export async function addNoteReport(store: Pick<Store, "getKv" | "setKv">, w: RiskLike, now: number, headline: string, direction: "up" | "down", full?: Record<string, unknown>): Promise<Report> {
+export async function addNoteReport(store: KvStore, w: RiskLike, now: number, headline: string, direction: "up" | "down", full?: Record<string, unknown>, opts?: { held?: boolean }): Promise<Report> {
+  if (opts?.held) return appendReport(store, { ...reportFromRisk(w, now, "change", w.phase), headline, direction, held: true }, full);
   const list = await loadReports(store);
   const last = [...list].reverse().find((r) => r.kind === "change" && r.headline === headline);
-  if (last && now - last.at < 60 * 60_000) return last;
-  const r = await appendReport(store, { ...reportFromRisk(w, now, "change", w.phase), headline, direction });
-  if (full) await saveFull(store, r.id, full);
-  return r;
+  if (last && !last.held && now - last.at < 60 * 60_000) return last;
+  return appendReport(store, { ...reportFromRisk(w, now, "change", w.phase), headline, direction }, full);
 }
 
 /**
  * 결제 순간의 첫 리포트: 5분마다 덮어 둔 현재 상황을 한 장으로 남긴다. 직전 가입 리포트와 내용이 같으면 그것을 같이 쓴다.
  * 현재 상황이 아직 없으면(배포 직후 몇 분) undefined — 알림함은 "곧 첫 리포트가 들어옵니다"를 보여 준다.
  */
-export async function snapshotForPurchase(store: Pick<Store, "getKv" | "setKv">, now: number, full?: Record<string, unknown>): Promise<Report | undefined> {
+export async function snapshotForPurchase(store: KvStore, now: number, full?: Record<string, unknown>): Promise<Report | undefined> {
   const raw = await store.getKv(CURRENT_KEY);
   if (!raw) return undefined;
   const cur = { ...(JSON.parse(raw) as Report), at: now };
   // 결제할 때마다 그 순간의 리포트를 따로 남긴다. 예전에는 내용이 같으면 앞 사람의 가입 리포트를 같이 썼는데,
   // 그러면 22:14 결제에 21:43 화면이 붙는다(11/5 실제). 저장은 한 장 약 150KB — 무료 저장소 5GB 에 넉넉하다
-  const r = await appendReport(store, cur);
-  if (full) await saveFull(store, r.id, full);
-  return r;
+  return appendReport(store, cur, full);
 }
 
 /** 이 구매자가 볼 수 있는 리포트: 결제 시점 리포트 + 결제 뒤에 생긴 단계 변화 리포트 (최신이 위) */
@@ -184,22 +184,18 @@ export function visibleReports(all: Report[], paidAt: number, startReportId?: st
 }
 
 /** 운영자가 직접 보내는 테스트 알림의 리포트: 지금의 대시보드 전체. 제목 첫 글자부터 테스트임이 보이게 한다 */
-export async function addTestReport(store: Pick<Store, "getKv" | "setKv">, w: RiskLike, now: number, full?: Record<string, unknown>): Promise<Report> {
+export async function addTestReport(store: KvStore, w: RiskLike, now: number, full?: Record<string, unknown>, opts?: { held?: boolean }): Promise<Report> {
   const base = reportFromRisk(w, now, "change", w.phase);
-  const r = await appendReport(store, { ...base, headline: `🧪 테스트 알림 — 지금 상황: ${w.phase}단계 ${w.phaseLabel}` });
-  if (full) await saveFull(store, r.id, full);
-  return r;
+  return appendReport(store, { ...base, headline: `🧪 테스트 알림 — 지금 상황: ${w.phase}단계 ${w.phaseLabel}`, ...(opts?.held ? { held: true } : {}) }, full);
 }
 
 /** 운영자 화면 확인용 예시 리포트: 지금의 대시보드 전체로, 날짜를 하루씩 앞당겨 n장. 붙인 주문에서만 보인다 (kind "demo") */
-export async function addDemoReports(store: Pick<Store, "getKv" | "setKv">, w: RiskLike, full: Record<string, unknown>, n: number, now: number): Promise<Report[]> {
+export async function addDemoReports(store: KvStore, w: RiskLike, full: Record<string, unknown>, n: number, now: number): Promise<Report[]> {
   const out: Report[] = [];
   for (let i = 0; i < n; i++) {
     const at = now - (i + 1) * 86400_000;
     const base = reportFromRisk(w, at, "change", w.phase);
-    const r = await appendReport(store, { ...base, kind: "demo", headline: `🧪 예시 알림 ${i + 1} — 목록·화면 확인용 (내용은 ${new Date(now + 9 * 3600_000).toISOString().slice(5, 10).replace("-", "/")} 상황)` });
-    await saveFull(store, r.id, full);
-    out.push(r);
+    out.push(await appendReport(store, { ...base, kind: "demo", headline: `🧪 예시 알림 ${i + 1} — 목록·화면 확인용 (내용은 ${new Date(now + 9 * 3600_000).toISOString().slice(5, 10).replace("-", "/")} 상황)` }, full));
   }
   return out;
 }
@@ -208,24 +204,29 @@ export const summarize = (r: Report): ReportSummary => ({ id: r.id, at: r.at, ki
 
 
 /** 보류 리포트를 손님에게 보이게 하거나(승인) 계속 숨긴다(거절) */
-export async function setReportHeld(store: Pick<Store, "getKv" | "setKv">, id: string, held: boolean): Promise<boolean> {
-  const list = await loadReports(store);
-  const r = list.find((x) => x.id === id);
-  if (!r) return false;
-  if (held) r.held = true; else delete r.held;
-  await store.setKv(REPORTS_KEY, JSON.stringify(list));
-  return true;
+export async function setReportHeld(store: KvStore, id: string, held: boolean): Promise<boolean> {
+  return mutateReports(store, (list) => {
+    const i = list.findIndex((x) => x.id === id);
+    if (i < 0) return { result: false };
+    if (!!list[i].held === held) return { result: true };
+    const next = list.slice();
+    const { held: _h, ...rest } = list[i];
+    next[i] = held ? { ...rest, held: true } : rest;
+    return { next, result: true };
+  });
 }
 
 
 /** 승인 대기 중인 보류 리포트를 지금 상태로 다시 얼린다 (12/1: 오류를 고친 뒤 보낼 화면이 고치기 전 그대로였다). 손님에게 아직 안 간 것만 */
-export async function refreezeHeld(store: Pick<Store, "getKv" | "setKv">, id: string, w: RiskLike, now: number, headline: string, full?: Record<string, unknown>): Promise<boolean> {
-  const list = await loadReports(store);
-  const i = list.findIndex((x) => x.id === id);
-  if (i < 0 || !list[i].held) return false;
-  const old = list[i];
-  list[i] = { ...reportFromRisk(w, now, old.kind, old.from), id: old.id, headline, direction: old.direction, held: true };
-  await store.setKv(REPORTS_KEY, JSON.stringify(list));
-  if (full) await saveFull(store, id, full);
-  return true;
+export async function refreezeHeld(store: KvStore, id: string, w: RiskLike, now: number, headline: string, full?: Record<string, unknown>, direction?: "up" | "down"): Promise<boolean> {
+  const done = await mutateReports(store, (list) => {
+    const i = list.findIndex((x) => x.id === id);
+    if (i < 0 || !list[i].held) return { result: false };
+    const old = list[i];
+    const next = list.slice();
+    next[i] = { ...reportFromRisk(w, now, old.kind, old.from), id: old.id, headline, direction: direction ?? old.direction, held: true };
+    return { next, result: true };
+  });
+  if (done && full) await saveFull(store, id, full);
+  return done;
 }

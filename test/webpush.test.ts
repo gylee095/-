@@ -87,7 +87,7 @@ describe("구독 저장과 묶음 발송", () => {
     expect((await loadSubs(store)).map((s) => s.who)).toEqual(["owner", "public"]);
     const f = (async (u: string) => new Response("", { status: u.endsWith("def") ? 410 : 201 })) as unknown as typeof fetch;
     const r = await broadcastWebPush(store, "https://kew.example", { title: "t", body: "b" }, f);
-    expect(r).toEqual({ sent: 1, failed: 1, removed: 1, total: 2 });
+    expect(r).toMatchObject({ sent: 1, failed: 1, removed: 1, total: 2, skipped: 0 });
     expect((await loadSubs(store)).map((s) => s.endpoint)).toEqual([a.sub.endpoint]);
     const bad = (async () => new Response("", { status: 500 })) as unknown as typeof fetch;
     for (let i = 0; i < 5; i++) await broadcastWebPush(store, "https://kew.example", { title: "t", body: "b" }, bad);

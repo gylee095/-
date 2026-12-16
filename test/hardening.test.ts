@@ -157,8 +157,8 @@ describe("결제한 주문은 어떤 경우에도 밀려나지 않는다 (전에
   });
 });
 
-describe("테스트 알림은 실제 손님이 한 명이라도 있으면 그냥은 나가지 않는다", () => {
-  it("운영자 본인 결제 1 + 실제 손님 1 → 409, 손님 기기로 나간 요청 0건", async () => {
+describe("테스트 알림은 그냥은 손님에게 나가지 않는다", () => {
+  it("운영자 본인 결제 1 + 실제 손님 1: 부르면 승인 요청만 생기고 손님 기기로 나간 요청은 0건 (force 를 붙여도 같다)", async () => {
     const w = await makeWorker();
     const own = await paidOrder(w.store, T0, "1");
     await markOwn(w.store, { orderId: own.orderId }, true, T0 + 2000);
@@ -166,9 +166,13 @@ describe("테스트 알림은 실제 손님이 한 명이라도 있으면 그냥
     const dev = await fakeDevice("customer-1");
     expect((await w.call("POST", "/api/billing/activate", { body: { code: real.code, subscription: dev.sub, quiet: true } })).status).toBe(200);
     w.net.calls.length = 0;
-    const r = await w.call("POST", "/api/ops/test-alert", { auth: true, body: {} });
-    expect(r.status).toBe(409);
+    for (const path of ["/api/ops/test-alert", "/api/ops/test-alert?force=1"]) {
+      const r = await w.call("POST", path, { auth: true, body: {} });
+      expect(r.status).toBe(200);
+      expect(r.json).toMatchObject({ requested: true, sentToCustomers: false });
+    }
     expect(w.net.to("https://push.example/")).toHaveLength(0);
+    expect((await loadApprovals(w.store)).map((a) => a.status)).toEqual(["pending", "pending"]);
   });
 });
 
@@ -235,5 +239,142 @@ describe("저장소 한도가 빠듯해도 단계 판정과 손님 알림 판단
     const idx = readFileSync(new URL("../src/worker/index.ts", import.meta.url), "utf8");
     expect(idx).toMatch(/if \(ctrl\.cron === "\*\/5 \* \* \* \*"\) \{/);
     expect(idx).not.toMatch(/ctrl\.cron === "\*\/5 \* \* \* \*" && !tight/);
+  });
+});
+
+describe("결제: 결제 하나로 코드 하나, 평소와 다른 통보는 받되 운영자에게 알린다", () => {
+  const hashedForm = async (orderId: string, mulNo: string, at: number, over: Record<string, string> = {}) => {
+    const { payAppHash, payAppTime } = await import("../src/core/billing.js");
+    const responsedate = payAppTime(at);
+    return { ...paidForm(orderId, mulNo), responsedate, hash: await payAppHash(cfg.userid, responsedate, cfg.requestkey), ...over };
+  };
+
+  it("진짜 결제 통보 하나를 주문번호만 바꿔 다시 보내도 코드는 하나뿐이다 (결제번호는 한 주문에만 쓰인다)", async () => {
+    const store = new MemoryStore();
+    const a = await paidOrder(store, T0, "5001");
+    const b = await createOrder(store, T0 + 5000);
+    const again = await handlePayAppNotice(store, cfg, paidForm(b.orderId, "5001"), T0 + 6000);
+    expect(again).toMatchObject({ reply: "FAIL", reason: "이미 다른 주문에 쓰인 결제번호" });
+    const orders = await loadOrders(store);
+    expect(orders.find((o) => o.orderId === b.orderId)).toMatchObject({ status: "created" });
+    expect(orders.filter((o) => o.code)).toHaveLength(1);
+    // 같은 주문의 같은 통보가 다시 오는 것(페이앱의 재전송)은 그대로 받는다 — 코드는 그대로
+    const same = await handlePayAppNotice(store, cfg, paidForm(a.orderId, "5001"), T0 + 7000);
+    expect(same).toMatchObject({ reply: "SUCCESS", action: "already" });
+    expect((same as { order: Order }).order.code).toBe(a.code);
+  });
+
+  it("통보의 생김새를 쌓아 둔다: 상태별로 몇 번·해시가 있었는지·어떤 칸이 왔는지 (값은 남기지 않는다)", async () => {
+    const { NOTICE_SHAPE_KEY, loadNoticeShape } = await import("../src/core/billing.js");
+    const store = new MemoryStore();
+    const o = await createOrder(store, T0);
+    await handlePayAppNotice(store, cfg, { ...paidForm(o.orderId, "6001"), pay_state: "1" }, T0 + 1000, { from: "AS4766" });
+    await handlePayAppNotice(store, cfg, await hashedForm(o.orderId, "6001", T0 + 2000), T0 + 2000, { from: "AS4766" });
+    const shape = await loadNoticeShape(store);
+    expect(shape.states["1"]).toMatchObject({ n: 1, hashed: 0 });
+    expect(shape.states["4"]).toMatchObject({ n: 1, hashed: 1 });
+    expect(shape.states["4"].fields).toContain("hash");
+    expect(shape.from).toEqual({ AS4766: 1 }); // 보낸 곳은 돈이 오간 통보만 센다
+    const raw = (await store.getKv(NOTICE_SHAPE_KEY))!;
+    for (const secret of [cfg.linkkey, cfg.linkval, cfg.requestkey]) expect(raw).not.toContain(secret);
+    // 거절된 통보는 쌓지 않는다 (꾸며 낸 통보로 '평소'를 바꿀 수 없게)
+    await handlePayAppNotice(store, cfg, { ...paidForm("kew_none", "1"), linkval: "wrong" }, T0 + 3000, { from: "AS1" });
+    expect((await loadNoticeShape(store)).from).toEqual({ AS4766: 1 });
+  });
+
+  it("늘 해시가 오다가 해시 없는 결제완료가 오면: 받는다(결제를 막지 않는다) + 평소와 다르다고 알려 준다. 처음 보는 곳에서 와도 같다", async () => {
+    const store = new MemoryStore();
+    for (let i = 0; i < 3; i++) {
+      const o = await createOrder(store, T0 + i * 10_000);
+      const r = await handlePayAppNotice(store, cfg, await hashedForm(o.orderId, `70${i}`, T0 + i * 10_000 + 1000), T0 + i * 10_000 + 1000, { from: "AS4766" });
+      expect(r).toMatchObject({ reply: "SUCCESS", action: "paid" });
+      expect((r as { unusual?: string }).unusual).toBeUndefined();
+    }
+    const bare = await createOrder(store, T0 + 60_000);
+    const r1 = await handlePayAppNotice(store, cfg, paidForm(bare.orderId, "801"), T0 + 61_000, { from: "AS4766" });
+    expect(r1).toMatchObject({ reply: "SUCCESS", action: "paid", unusual: "지금까지는 해시가 늘 있었는데 이번에는 없어요" });
+    expect((r1 as { order: Order }).order.code).toBeTruthy();
+    // 해시 없는 통보가 한 번 온 뒤에는 '늘 있었다'가 아니다 — 같은 까닭으로 계속 울리지 않는다. 처음 보는 곳이면 그것을 알린다
+    const other = await createOrder(store, T0 + 70_000);
+    const r2 = await handlePayAppNotice(store, cfg, paidForm(other.orderId, "802"), T0 + 71_000, { from: "AS9999" });
+    expect(r2).toMatchObject({ reply: "SUCCESS", action: "paid", unusual: "처음 보는 곳에서 온 통보예요" });
+  });
+
+  it("잠금(PAYAPP_REQUIRE_HASH): 켜면 해시 없는 결제완료·취소는 거절하고, 요청 단계(결제 전)는 그대로 받는다", async () => {
+    const store = new MemoryStore();
+    const o = await createOrder(store, T0);
+    expect(await handlePayAppNotice(store, cfg, { ...paidForm(o.orderId, "901"), pay_state: "1" }, T0 + 1000, { requireHash: true })).toMatchObject({ reply: "SUCCESS", action: "requested" });
+    expect(await handlePayAppNotice(store, cfg, paidForm(o.orderId, "901"), T0 + 2000, { requireHash: true })).toMatchObject({ reply: "FAIL", reason: "결제완료·취소 통보에 해시가 없음" });
+    expect(await handlePayAppNotice(store, cfg, await hashedForm(o.orderId, "901", T0 + 3000), T0 + 3000, { requireHash: true })).toMatchObject({ reply: "SUCCESS", action: "paid" });
+  });
+
+  it("운영자 길: 평소와 다른 결제완료 통보가 오면 운영자에게만 '확인해 주세요' 알림이 간다", async () => {
+    const w = await makeWorker({ BARK_KEY: "k" });
+    const { NOTICE_SHAPE_KEY } = await import("../src/core/billing.js");
+    await w.store.setKv(NOTICE_SHAPE_KEY, JSON.stringify({ states: { "4": { n: 5, hashed: 5, at: T0, fields: [] } }, from: {} }));
+    const o = await createOrder(w.store, Date.now());
+    w.net.calls.length = 0;
+    const r = await w.call("POST", "/api/billing/payapp-notify", { form: paidForm(o.orderId, "9100") });
+    expect(r.text).toBe("SUCCESS");
+    const titles = w.net.to("https://api.day.app/").map((c) => JSON.parse(c.body as string).title as string);
+    expect(titles.some((t) => t.includes("평소와 다른 결제 통보"))).toBe(true);
+    expect(titles.every((t) => t.startsWith("👤 나에게만"))).toBe(true);
+  });
+});
+
+describe("같은 순간에 두 요청이 같은 목록을 고쳐도 한쪽이 사라지지 않는다 (전에는 '읽고 → 고치고 → 통째로 쓰기'라 나중 것이 앞의 것을 덮었다)", () => {
+  it("결제 통보 두 건이 동시에 와도 두 주문 모두 결제됨으로 남고 코드가 둘 다 나온다", async () => {
+    const store = new MemoryStore();
+    const a = await createOrder(store, T0), b = await createOrder(store, T0 + 1);
+    const [ra, rb] = await Promise.all([
+      handlePayAppNotice(store, cfg, paidForm(a.orderId, "3001"), T0 + 1000),
+      handlePayAppNotice(store, cfg, paidForm(b.orderId, "3002"), T0 + 1000),
+    ]);
+    expect(ra).toMatchObject({ reply: "SUCCESS", action: "paid" });
+    expect(rb).toMatchObject({ reply: "SUCCESS", action: "paid" });
+    const orders = await loadOrders(store);
+    expect(orders.filter((o) => o.status === "paid").map((o) => o.orderId).sort()).toEqual([a.orderId, b.orderId].sort());
+    expect(new Set(orders.map((o) => o.code)).size).toBe(2);
+  });
+
+  it("결제 통보와 새 주문 만들기가 겹쳐도 결제가 사라지지 않는다 (진짜 데이터베이스 길로)", async () => {
+    const w = await makeWorker();
+    const o = await createOrder(w.store, T0);
+    const results = await Promise.all([
+      handlePayAppNotice(w.store, cfg, paidForm(o.orderId, "3101"), T0 + 1000),
+      ...Array.from({ length: 12 }, (_, i) => createOrder(w.store, T0 + 2000 + i)),
+    ]);
+    expect(results[0]).toMatchObject({ reply: "SUCCESS", action: "paid" });
+    const orders = await loadOrders(w.store);
+    expect(orders.find((x) => x.orderId === o.orderId)).toMatchObject({ status: "paid" });
+    expect(orders).toHaveLength(13);
+  });
+
+  it("손님 기기 여러 대가 동시에 알림을 켜도 모두 목록에 남는다", async () => {
+    const w = await makeWorker();
+    const devs = await Promise.all(Array.from({ length: 10 }, (_, i) => fakeDevice(`d${i}`)));
+    await Promise.all(devs.map((d, i) => addSub(w.store, d.sub, "paid", T0 + i)));
+    expect((await loadSubs(w.store)).map((s) => s.endpoint).sort()).toEqual(devs.map((d) => d.sub.endpoint).sort());
+  });
+
+  it("발송 결과를 적는 사이에 새로 켠 기기가 지워지지 않는다", async () => {
+    const { broadcastWebPush } = await import("../src/core/webpush.js");
+    const store = new MemoryStore();
+    const old = await fakeDevice("old"), late = await fakeDevice("late");
+    await addSub(store, old.sub, "paid", T0);
+    let added = false;
+    const net = fakeNet((url) => { if (url === old.sub.endpoint && !added) { added = true; void addSub(store, late.sub, "paid", T0 + 1); } return new Response("gone", { status: 410 }); });
+    const r = await broadcastWebPush(store, "mailto:x@example.com", { title: "t", body: "b" }, net.fn);
+    await vi.waitFor(async () => expect((await loadSubs(store)).map((s) => s.endpoint)).toEqual([late.sub.endpoint]));
+    expect(r).toMatchObject({ removed: 1, failed: 1 });
+  });
+
+  it("저장 충돌이 끝없이 이어지면 조용히 덮어쓰지 않고 실패를 알린다", async () => {
+    const { updateJson } = await import("../src/core/store.js");
+    const store = new MemoryStore();
+    await store.setKv("k", "[]");
+    const busy = { getKv: (k: string) => store.getKv(k), setKv: (k: string, v: string) => store.setKv(k, v), casKv: async () => false };
+    await expect(updateJson<number[], void>(busy, "k", () => [], (cur) => ({ next: [...cur, 1], result: undefined }))).rejects.toThrow(/저장 충돌/);
+    expect(await store.getKv("k")).toBe("[]");
   });
 });

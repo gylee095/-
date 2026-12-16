@@ -5,7 +5,7 @@
 //     통보는 연동 VALUE(비밀)·해시(sha256(아이디+시각+결제KEY))·금액이 모두 맞아야 받는다.
 //  2. 코드는 결제완료 통보 뒤 서버만 만든다. 코드는 기기 3대까지(가족), 환불·승인취소되면 즉시 무효.
 //  3. 연동 KEY·연동 VALUE·결제KEY 는 서버 안에서만 쓰고 어디에도 적지 않는다. 브라우저에는 판매자 아이디만 간다.
-import type { Store } from "./store.js";
+import { updateJson, type KvStore, type Store } from "./store.js";
 
 export const PRICE_KRW = 4900;
 export const PRODUCT_NAME = "한반도 조기경보 알림 — 평생";
@@ -97,9 +97,16 @@ export function ordersToKeep(orders: Order[], now: number): Order[] {
   return orders.filter((o) => o.status !== "created" || keep.has(o)); // 순서는 만든 순서 그대로
 }
 
-async function saveOrders(store: Pick<Store, "setKv">, orders: Order[], now: number) {
-  // 시계는 호출한 쪽의 now 하나만 쓴다
-  await store.setKv(ORDERS_KEY, JSON.stringify(ordersToKeep(orders, now)));
+/**
+ * 주문 목록을 고칠 때는 늘 이 길로 (12/17 점검). 주문 전체가 KV 한 줄이라, 전에는 '읽고 → 고치고 → 통째로 쓰기' 사이에 들어온
+ * 다른 결제·기기 등록이 조용히 덮여 사라질 수 있었다(결제했는데 코드가 없는 주문). 이제 그 사이 줄이 바뀌었으면 새로 읽어 다시 한다.
+ * fn 은 받은 목록을 그 자리에서 고쳐도 된다(시도마다 새로 읽은 사본이다). changed 가 아니면 쓰지 않는다.
+ */
+function mutateOrders<R>(store: KvStore, now: number, fn: (orders: Order[]) => { changed?: boolean; result: R }): Promise<R> {
+  return updateJson<Order[], R>(store, ORDERS_KEY, () => [], (orders) => {
+    const r = fn(orders);
+    return { next: r.changed ? ordersToKeep(orders, now) : undefined, result: r.result };
+  });
 }
 
 // ── 어디서 들어와 어디까지 갔나 (11/18 사용자: 가입 흐름을 더 고치기 전에 숫자부터 보자) ──
@@ -134,12 +141,9 @@ export function funnelOf(orders: Order[]): { via: string; label: string; started
 }
 
 /** 결제창을 열기 전에 주문을 만든다 — 금액은 서버가 정한다 */
-export async function createOrder(store: Pick<Store, "getKv" | "setKv">, now: number, via?: string): Promise<Order> {
-  const orders = await loadOrders(store);
+export async function createOrder(store: KvStore, now: number, via?: string): Promise<Order> {
   const o: Order = { orderId: newOrderId(), claim: randomToken(), amount: PRICE_KRW, status: "created", createdAt: now, devices: [], ...(via ? { via } : {}) };
-  orders.push(o);
-  await saveOrders(store, orders, now);
-  return o;
+  return mutateOrders(store, now, (orders) => { orders.push(o); return { changed: true, result: o }; });
 }
 
 /** 결제 완료 화면용: 주문번호 + 일회용 열쇠가 맞을 때만 상태와 코드를 준다 */
@@ -179,86 +183,132 @@ export const payAppHash = (userid: string, time: string, requestkey: string) => 
 /** 통보 시각 허용 폭 — 페이앱 요청 규칙(±15분)보다 넉넉히: 재시도(최대 10회) 통보가 늦게 와도 받는다. 같은 통보가 여러 번 와도 결과는 같다 */
 export const NOTICE_SKEW_MS = 30 * 60_000;
 
-/** 결제통보가 진짜 페이앱에서 왔는지: 아이디·연동 KEY·연동 VALUE 일치, 해시 일치, 시각이 지금 근처 */
-export async function verifyPayAppNotice(cfg: PayAppConfig, f: Record<string, string>, now: number): Promise<{ ok: true } | { ok: false; reason: string }> {
+/** 돈이 실제로 오간 상태: 결제완료(4)와 승인취소·부분취소(9·64·70·71) */
+const FINAL_STATES = new Set([4, 9, 64, 70, 71]);
+
+/**
+ * 결제통보가 진짜 페이앱에서 왔는지: 아이디·연동 KEY·연동 VALUE 일치, (시각·해시가 왔으면) 해시 일치와 시각이 지금 근처.
+ * requireHash: 결제완료·취소 통보는 해시가 반드시 있어야 한다 (환경 변수 PAYAPP_REQUIRE_HASH — 아래 NoticeShape 기록으로 페이앱이 늘 해시를 보내는 것이 확인된 뒤에 켠다)
+ */
+export async function verifyPayAppNotice(cfg: PayAppConfig, f: Record<string, string>, now: number, opts?: { requireHash?: boolean }): Promise<{ ok: true; hashed: boolean } | { ok: false; reason: string }> {
   if (!safeEqual(f.userid, cfg.userid) || !safeEqual(f.linkkey, cfg.linkkey) || !safeEqual(f.linkval, cfg.linkval)) return { ok: false, reason: "연동 정보 불일치" };
   // 12/16: 페이앱 결제통보에 시각(responsedate)·해시(hash)가 오지 않게 바뀌었다 — 그날 결제 시도 7건이 모두 '통보 시각이 범위를 벗어남'으로 거절돼
   // 손님 화면에 '고객사 응답 실패 70080'이 떴다. 이제 두 칸이 없으면 비밀값인 연동 KEY·VALUE(+아이디) 일치로 진짜 통보로 본다(페이앱 안내의 기본 확인 방법).
   // 두 칸이 오면 예전처럼 시각·해시까지 맞아야 한다. 금액·주문 확인은 그대로다(handlePayAppNotice).
-  if (!f.responsedate && !f.hash) return { ok: true };
+  if (!f.responsedate && !f.hash) {
+    if (opts?.requireHash && FINAL_STATES.has(Number(f.pay_state))) return { ok: false, reason: "결제완료·취소 통보에 해시가 없음" };
+    return { ok: true, hashed: false };
+  }
   const t = parsePayAppTime(f.responsedate);
   if (t === undefined || Math.abs(now - t) > NOTICE_SKEW_MS) return { ok: false, reason: "통보 시각이 범위를 벗어남" };
   const want = await payAppHash(cfg.userid, f.responsedate, cfg.requestkey);
   if (!safeEqual((f.hash ?? "").toLowerCase(), want)) return { ok: false, reason: "해시 불일치" };
-  return { ok: true };
+  return { ok: true, hashed: true };
+}
+
+// ── 통보의 생김새 기록 (12/17 점검) ──
+// 연동 KEY·VALUE 는 페이앱이 통보에 실어 보내는 값이라, 해시가 없는 통보는 그 두 값을 아는 쪽이 꾸며 낼 수 있다(결제 없이 코드 받기).
+// 해시를 늘 요구하면 막을 수 있지만, 12/16 처럼 페이앱이 칸을 빼면 진짜 결제가 전부 막힌다 — 손님 돈은 나가고 코드는 안 나오는 쪽이 더 나쁘다.
+// 그래서 먼저 '페이앱이 상태별로 실제 무엇을 보내는지'를 쌓는다: 상태마다 받은 수·해시가 있던 수·칸 이름·보낸 곳(통신망 번호).
+// 결제완료 통보가 평소와 다르면(늘 해시가 오다가 없이 옴 · 처음 보는 곳에서 옴) 받되 운영자에게 '확인해 달라'고 알린다. 며칠 쌓인 기록으로 해시가 늘 온다는 것이 확인되면 PAYAPP_REQUIRE_HASH 로 잠근다.
+export const NOTICE_SHAPE_KEY = "billing:notice_shape";
+export interface NoticeShape {
+  states: Record<string, { n: number; hashed: number; at: number; fields: string[] }>;
+  /** 결제완료·취소 통보를 보낸 곳(통신망 번호 → 횟수) */
+  from: Record<string, number>;
+}
+export const loadNoticeShape = async (store: Pick<Store, "getKv">): Promise<NoticeShape> => {
+  try { const o = JSON.parse((await store.getKv(NOTICE_SHAPE_KEY)) ?? "{}") as Partial<NoticeShape>; return { states: o.states ?? {}, from: o.from ?? {} }; } catch { return { states: {}, from: {} }; }
+};
+/** 이 통보가 지금까지 받은 것과 다른 점 (없으면 undefined). 기록이 세 번 이상 쌓인 뒤에만 말한다 */
+export function unusualNotice(shape: NoticeShape, state: number, hashed: boolean, from?: string): string | undefined {
+  if (!FINAL_STATES.has(state)) return undefined;
+  const finals = Object.entries(shape.states).filter(([s]) => FINAL_STATES.has(Number(s))).map(([, v]) => v);
+  const n = finals.reduce((a, v) => a + v.n, 0), h = finals.reduce((a, v) => a + v.hashed, 0);
+  if (!hashed && n >= 3 && h === n) return "지금까지는 해시가 늘 있었는데 이번에는 없어요";
+  const seen = Object.values(shape.from).reduce((a, v) => a + v, 0);
+  if (from && seen >= 3 && !shape.from[from]) return "처음 보는 곳에서 온 통보예요";
+  return undefined;
+}
+async function recordNoticeShape(store: KvStore, f: Record<string, string>, hashed: boolean, now: number, from?: string): Promise<void> {
+  const state = Number(f.pay_state);
+  await updateJson<Partial<NoticeShape>, void>(store, NOTICE_SHAPE_KEY, () => ({}), (cur) => {
+    const states = { ...(cur.states ?? {}) }, src = { ...(cur.from ?? {}) };
+    const s = states[String(state)] ?? { n: 0, hashed: 0, at: 0, fields: [] };
+    states[String(state)] = { n: s.n + 1, hashed: s.hashed + (hashed ? 1 : 0), at: now, fields: Object.keys(f).sort().slice(0, 60) };
+    if (from && FINAL_STATES.has(state)) src[from] = (src[from] ?? 0) + 1;
+    return { next: { states, from: src }, result: undefined };
+  });
 }
 
 export type NoticeResult =
-  | { reply: "SUCCESS"; action: "requested" | "paid" | "already" | "waiting" | "request_canceled" | "ignored"; order?: Order }
-  | { reply: "SUCCESS"; action: "revoked"; order: Order; devices: string[] }
+  | { reply: "SUCCESS"; action: "requested" | "paid" | "already" | "waiting" | "request_canceled" | "ignored"; order?: Order; unusual?: string }
+  | { reply: "SUCCESS"; action: "revoked"; order: Order; devices: string[]; unusual?: string }
   | { reply: "FAIL"; reason: string };
 
 /**
  * 결제통보 처리. 응답이 'SUCCESS' 여야 페이앱이 결제를 진행·완료로 본다(아니면 재시도).
  * 금액이 주문과 다르면 요청 단계(pay_state=1)에서 거절해 결제 자체가 진행되지 않게 한다 — 브라우저가 금액을 바꿔도 소용없다.
+ * meta.from: 통보를 보낸 곳(통신망 번호) — 기록과 '평소와 다른 통보' 판단에만 쓴다.
  */
-export async function handlePayAppNotice(store: Pick<Store, "getKv" | "setKv">, cfg: PayAppConfig, f: Record<string, string>, now: number): Promise<NoticeResult> {
-  const v = await verifyPayAppNotice(cfg, f, now);
+export async function handlePayAppNotice(store: KvStore, cfg: PayAppConfig, f: Record<string, string>, now: number, meta?: { from?: string; requireHash?: boolean }): Promise<NoticeResult> {
+  const v = await verifyPayAppNotice(cfg, f, now, { requireHash: meta?.requireHash });
   if (!v.ok) return { reply: "FAIL", reason: v.reason };
-  const orders = await loadOrders(store);
-  const o = orders.find((x) => x.orderId === f.var1);
-  if (!o) return { reply: "FAIL", reason: "주문 없음" };
-  // 결제요청번호(mul_no)는 결제 전에 바뀔 수 있다: 페이앱 결제창은 한 주문에서 요청을 두 번 만들기도 한다(창을 열 때, 번호를 넣고 문자를 보낼 때 — 11/5 실제 시도).
-  // 그래서 요청 단계에서는 최신 번호로 바꿔 두고, 결제완료는 어느 요청으로 결제됐든 받고 그 번호를 기록하며, 취소는 '결제된 그 번호'의 취소만 반영한다.
   const state = Number(f.pay_state);
-  const priceOk = Number(f.price) === o.amount;
-  switch (state) {
-    case 1: // 요청 — 금액 확인 후 결제 진행 허락
-      if (!priceOk) return { reply: "FAIL", reason: "금액이 주문과 다름" };
-      if (o.status !== "created") return { reply: "SUCCESS", action: "already", order: o };
-      if (f.mul_no && o.mulNo !== f.mul_no) {
+  const shape = await loadNoticeShape(store).catch(() => ({ states: {}, from: {} }) as NoticeShape);
+  const res = await mutateOrders<NoticeResult>(store, now, (orders) => {
+    const o = orders.find((x) => x.orderId === f.var1);
+    if (!o) return { result: { reply: "FAIL", reason: "주문 없음" } };
+    // 결제요청번호(mul_no)는 결제 전에 바뀔 수 있다: 페이앱 결제창은 한 주문에서 요청을 두 번 만들기도 한다(창을 열 때, 번호를 넣고 문자를 보낼 때 — 11/5 실제 시도).
+    // 그래서 요청 단계에서는 최신 번호로 바꿔 두고, 결제완료는 어느 요청으로 결제됐든 받고 그 번호를 기록하며, 취소는 '결제된 그 번호'의 취소만 반영한다.
+    const priceOk = Number(f.price) === o.amount;
+    switch (state) {
+      case 1: // 요청 — 금액 확인 후 결제 진행 허락
+        if (!priceOk) return { result: { reply: "FAIL", reason: "금액이 주문과 다름" } };
+        if (o.status !== "created") return { result: { reply: "SUCCESS", action: "already", order: o } };
+        if (f.mul_no && o.mulNo !== f.mul_no) { o.mulNo = f.mul_no; return { changed: true, result: { reply: "SUCCESS", action: "requested", order: o } }; }
+        return { result: { reply: "SUCCESS", action: "requested", order: o } };
+      case 4: // 결제완료 → 코드 발급 (같은 통보가 다시 와도 코드는 하나)
+        if (!priceOk) return { result: { reply: "FAIL", reason: "금액이 주문과 다름" } };
+        if (o.status === "paid" || o.status === "refunded") return { result: { reply: "SUCCESS", action: "already", order: o } };
+        // 결제 하나로 코드 하나 (12/17 점검): 이미 다른 주문의 결제로 기록된 결제번호면 받지 않는다 — 진짜 통보 하나를 주문번호만 바꿔 다시 쓰는 것을 막는다
+        if (f.mul_no && orders.some((x) => x !== o && x.mulNo === f.mul_no && (x.status === "paid" || x.status === "refunded"))) return { result: { reply: "FAIL", reason: "이미 다른 주문에 쓰인 결제번호" } };
+        o.status = "paid";
+        o.paidAt = now;
         o.mulNo = f.mul_no;
-        await saveOrders(store, orders, now);
+        o.receiptUrl = f.csturl || undefined;
+        o.code = randomCode();
+        return { changed: true, result: { reply: "SUCCESS", action: "paid", order: o } };
+      case 10: // 결제대기(가상계좌 입금 전) — 막아 두었지만 오면 기다린다
+        return { result: { reply: "SUCCESS", action: "waiting", order: o } };
+      case 8:
+      case 16:
+      case 31:
+      case 32: // 요청취소 — 결제 전, 지금 기다리는 그 요청이 취소됐을 때만 주문을 접는다
+        if (o.status === "created" && (!o.mulNo || o.mulNo === f.mul_no)) { o.status = "failed"; return { changed: true, result: { reply: "SUCCESS", action: "request_canceled", order: o } }; }
+        return { result: { reply: "SUCCESS", action: "request_canceled", order: o } };
+      case 9:
+      case 64:
+      case 70:
+      case 71: {
+        // 승인취소·부분취소 (페이앱 관리 화면에서 취소해도 여기로 온다) → '결제된 그 요청'의 취소일 때만 코드 무효, 켠 기기 목록을 돌려준다
+        if (o.status === "refunded") return { result: { reply: "SUCCESS", action: "already", order: o } };
+        if (o.status !== "paid" || o.mulNo !== f.mul_no) return { result: { reply: "SUCCESS", action: "ignored", order: o } };
+        const devices = o.devices;
+        o.status = "refunded";
+        o.refundedAt = now;
+        o.devices = [];
+        return { changed: true, result: { reply: "SUCCESS", action: "revoked", order: o, devices } };
       }
-      return { reply: "SUCCESS", action: "requested", order: o };
-    case 4: // 결제완료 → 코드 발급 (같은 통보가 다시 와도 코드는 하나)
-      if (!priceOk) return { reply: "FAIL", reason: "금액이 주문과 다름" };
-      if (o.status === "paid" || o.status === "refunded") return { reply: "SUCCESS", action: "already", order: o };
-      o.status = "paid";
-      o.paidAt = now;
-      o.mulNo = f.mul_no;
-      o.receiptUrl = f.csturl || undefined;
-      o.code = randomCode();
-      await saveOrders(store, orders, now);
-      return { reply: "SUCCESS", action: "paid", order: o };
-    case 10: // 결제대기(가상계좌 입금 전) — 막아 두었지만 오면 기다린다
-      return { reply: "SUCCESS", action: "waiting", order: o };
-    case 8:
-    case 16:
-    case 31:
-    case 32: // 요청취소 — 결제 전, 지금 기다리는 그 요청이 취소됐을 때만 주문을 접는다
-      if (o.status === "created" && (!o.mulNo || o.mulNo === f.mul_no)) {
-        o.status = "failed";
-        await saveOrders(store, orders, now);
-      }
-      return { reply: "SUCCESS", action: "request_canceled", order: o };
-    case 9:
-    case 64:
-    case 70:
-    case 71: {
-      // 승인취소·부분취소 (페이앱 관리 화면에서 취소해도 여기로 온다) → '결제된 그 요청'의 취소일 때만 코드 무효, 켠 기기 목록을 돌려준다
-      if (o.status === "refunded") return { reply: "SUCCESS", action: "already", order: o };
-      if (o.status !== "paid" || o.mulNo !== f.mul_no) return { reply: "SUCCESS", action: "ignored", order: o };
-      const devices = o.devices;
-      o.status = "refunded";
-      o.refundedAt = now;
-      o.devices = [];
-      await saveOrders(store, orders, now);
-      return { reply: "SUCCESS", action: "revoked", order: o, devices };
+      default:
+        return { result: { reply: "SUCCESS", action: "ignored", order: o } };
     }
-    default:
-      return { reply: "SUCCESS", action: "ignored", order: o };
-  }
+  });
+  if (res.reply === "FAIL") return res;
+  await recordNoticeShape(store, f, v.hashed, now, meta?.from).catch(() => undefined);
+  // 평소와 다른 결제완료·취소 통보는 받되(진짜 결제를 막는 쪽이 더 나쁘다) 운영자에게 확인을 부탁한다 — 같은 통보가 다시 온 것(already)은 말하지 않는다
+  const unusual = res.action === "paid" || res.action === "revoked" ? unusualNotice(shape, state, v.hashed, meta?.from) : undefined;
+  return unusual ? { ...res, unusual } : res;
 }
 
 /** 페이앱 응답(URL 인코딩 쿼리)을 읽는다 */
@@ -288,33 +338,34 @@ export async function cancelWithPayApp(cfg: PayAppConfig, mulNo: string, memo: s
 }
 
 /** 결제 순간의 첫 리포트를 주문에 붙인다 */
-export async function attachStartReport(store: Pick<Store, "getKv" | "setKv">, orderId: string, reportId: string, now: number): Promise<void> {
-  const orders = await loadOrders(store);
-  const o = orders.find((x) => x.orderId === orderId);
-  if (!o || o.startReportId) return;
-  o.startReportId = reportId;
-  await saveOrders(store, orders, now);
+export async function attachStartReport(store: KvStore, orderId: string, reportId: string, now: number): Promise<void> {
+  await mutateOrders(store, now, (orders) => {
+    const o = orders.find((x) => x.orderId === orderId);
+    if (!o || o.startReportId) return { result: undefined };
+    o.startReportId = reportId;
+    return { changed: true, result: undefined };
+  });
 }
 
 /** 운영자: 예시 리포트를 이 주문에 붙이거나 뗀다 */
 /** 운영자 본인의 결제로 표시하거나 푼다 (주문번호 또는 결제 시각 'MM-DD HH:MM' 로 찾는다 — 코드를 주고받지 않게) */
-export async function markOwn(store: Pick<Store, "getKv" | "setKv">, q: { orderId?: string; paidAt?: string }, own: boolean, now: number): Promise<Order | undefined> {
-  const orders = await loadOrders(store);
+export async function markOwn(store: KvStore, q: { orderId?: string; paidAt?: string }, own: boolean, now: number): Promise<Order | undefined> {
   const kst = (ms?: number) => (ms ? new Date(ms + 9 * 3600_000).toISOString().slice(5, 16).replace("T", " ") : "");
-  const hit = orders.filter((x) => x.status === "paid" && ((q.orderId && x.orderId === q.orderId) || (q.paidAt && kst(x.paidAt) === q.paidAt)));
-  if (hit.length !== 1) return undefined; // 없거나 여럿이면 표시하지 않는다
-  if (own) hit[0].own = true; else delete hit[0].own;
-  await saveOrders(store, orders, now);
-  return hit[0];
+  return mutateOrders(store, now, (orders) => {
+    const hit = orders.filter((x) => x.status === "paid" && ((q.orderId && x.orderId === q.orderId) || (q.paidAt && kst(x.paidAt) === q.paidAt)));
+    if (hit.length !== 1) return { result: undefined }; // 없거나 여럿이면 표시하지 않는다
+    if (own) hit[0].own = true; else delete hit[0].own;
+    return { changed: true, result: hit[0] };
+  });
 }
 
-export async function setExtraReports(store: Pick<Store, "getKv" | "setKv">, orderId: string, ids: string[], now: number): Promise<boolean> {
-  const orders = await loadOrders(store);
-  const o = orders.find((x) => x.orderId === orderId);
-  if (!o) return false;
-  o.extraReportIds = ids;
-  await saveOrders(store, orders, now);
-  return true;
+export async function setExtraReports(store: KvStore, orderId: string, ids: string[], now: number): Promise<boolean> {
+  return mutateOrders(store, now, (orders) => {
+    const o = orders.find((x) => x.orderId === orderId);
+    if (!o) return { result: false };
+    o.extraReportIds = ids;
+    return { changed: true, result: true };
+  });
 }
 
 /** 알림함: 결제된 코드의 주문 (환불·없는 코드는 undefined) */
@@ -327,32 +378,32 @@ export async function paidOrderByCode(store: Pick<Store, "getKv">, code: string)
 export const normalizeCode = (c: string) => c.toUpperCase().replace(/[^A-Z2-9]/g, "").replace(/(.{4})(?=.)/g, "$1-");
 
 /** 코드로 기기를 등록한다. 결제된 주문의 코드여야 하고, 기기 수 상한을 넘지 않아야 한다. 같은 기기는 다시 등록해도 한 자리 */
-export async function redeemCode(store: Pick<Store, "getKv" | "setKv">, code: string, endpoint: string, now = Date.now(), via?: string, live?: Set<string>): Promise<{ ok: true; order: Order } | { ok: false; reason: string }> {
+export async function redeemCode(store: KvStore, code: string, endpoint: string, now = Date.now(), via?: string, live?: Set<string>): Promise<{ ok: true; order: Order } | { ok: false; reason: string }> {
   const norm = normalizeCode(code);
-  const orders = await loadOrders(store);
-  const o = orders.find((x) => x.code === norm);
-  if (!o || o.status !== "paid") return { ok: false, reason: "맞지 않는 코드예요. 결제 뒤 받은 코드를 다시 확인해 주세요." };
-  // 서버 구독 목록에서 이미 빠진(끝난) 기기는 자리를 비운다 (11/24): 폰이 구독 주소를 바꾸면 옛 주소가 3대 자리를 차지한 채 남아 다시 켤 수 없었다
-  if (live && !o.devices.includes(endpoint)) o.devices = o.devices.filter((e) => live.has(e));
-  if (!o.devices.includes(endpoint)) {
-    if (o.devices.length >= DEVICES_PER_CODE) return { ok: false, reason: `이 코드는 기기 ${DEVICES_PER_CODE}대까지 쓸 수 있어요. 이미 다 썼어요.` };
+  return mutateOrders<{ ok: true; order: Order } | { ok: false; reason: string }>(store, now, (orders) => {
+    const o = orders.find((x) => x.code === norm);
+    if (!o || o.status !== "paid") return { result: { ok: false, reason: "맞지 않는 코드예요. 결제 뒤 받은 코드를 다시 확인해 주세요." } };
+    if (o.devices.includes(endpoint)) return { result: { ok: true, order: o } };
+    // 서버 구독 목록에서 이미 빠진(끝난) 기기는 자리를 비운다 (11/24): 폰이 구독 주소를 바꾸면 옛 주소가 3대 자리를 차지한 채 남아 다시 켤 수 없었다
+    if (live) o.devices = o.devices.filter((e) => live.has(e));
+    if (o.devices.length >= DEVICES_PER_CODE) return { result: { ok: false, reason: `이 코드는 기기 ${DEVICES_PER_CODE}대까지 쓸 수 있어요. 이미 다 썼어요.` } };
     o.devices.push(endpoint);
     if (via) o.viaOn = [...(o.viaOn ?? []), via].slice(-DEVICES_PER_CODE * 2);
-    await saveOrders(store, orders, now);
-  }
-  return { ok: true, order: o };
+    return { changed: true, result: { ok: true, order: o } };
+  });
 }
 
 /** 환불: 페이앱 취소가 성공해야만 refunded 로 바꾸고, 그 코드로 켠 기기 목록을 돌려준다(호출한 쪽이 구독을 지운다). 코드는 즉시 못 쓰게 된다 */
 /** 기기 구독 주소가 바뀌었을 때 주문의 기기 목록도 바꾼다 */
-export async function renewOrderDevice(store: Pick<Store, "getKv" | "setKv">, oldEndpoint: string, newEndpoint: string, now: number): Promise<void> {
-  const orders = await loadOrders(store);
-  let changed = false;
-  for (const o of orders) if (o.devices.includes(oldEndpoint)) { o.devices = [...new Set(o.devices.map((e) => (e === oldEndpoint ? newEndpoint : e)))]; changed = true; }
-  if (changed) await saveOrders(store, orders, now);
+export async function renewOrderDevice(store: KvStore, oldEndpoint: string, newEndpoint: string, now: number): Promise<void> {
+  await mutateOrders(store, now, (orders) => {
+    let changed = false;
+    for (const o of orders) if (o.devices.includes(oldEndpoint)) { o.devices = [...new Set(o.devices.map((e) => (e === oldEndpoint ? newEndpoint : e)))]; changed = true; }
+    return { changed, result: undefined };
+  });
 }
 
-export async function refundOrder(store: Pick<Store, "getKv" | "setKv">, cfg: PayAppConfig, by: { orderId?: string; code?: string }, reason: string, now: number, fetchImpl: typeof fetch = fetch): Promise<{ ok: true; orderId: string; devices: string[] } | { ok: false; error: string }> {
+export async function refundOrder(store: KvStore, cfg: PayAppConfig, by: { orderId?: string; code?: string }, reason: string, now: number, fetchImpl: typeof fetch = fetch): Promise<{ ok: true; orderId: string; devices: string[] } | { ok: false; error: string }> {
   const norm = by.code ? normalizeCode(by.code) : undefined;
   const find = (list: Order[]) => list.find((x) => (by.orderId && x.orderId === by.orderId) || (norm && x.code === norm));
   const o = find(await loadOrders(store));
@@ -361,16 +412,17 @@ export async function refundOrder(store: Pick<Store, "getKv" | "setKv">, cfg: Pa
   if (o.status !== "paid" || !o.mulNo) return { ok: false, error: `환불할 수 없는 상태: ${o.status}` };
   const c = await cancelWithPayApp(cfg, o.mulNo, reason, now, fetchImpl);
   if (!c.ok) return { ok: false, error: `페이앱 취소 실패: ${c.error}` };
-  // 취소 API 를 기다리는 사이 승인취소 통보가 먼저 와서 바꿨을 수 있으니 다시 읽는다
-  const orders = await loadOrders(store);
-  const cur = find(orders)!;
-  if (cur.status === "refunded") return { ok: true, orderId: cur.orderId, devices: [] };
-  const devices = cur.devices;
-  cur.status = "refunded";
-  cur.refundedAt = now;
-  cur.devices = [];
-  await saveOrders(store, orders, now);
-  return { ok: true, orderId: cur.orderId, devices };
+  // 취소 API 를 기다리는 사이 승인취소 통보가 먼저 와서 바꿨을 수 있으니 다시 읽어 고친다
+  return mutateOrders<{ ok: true; orderId: string; devices: string[] } | { ok: false; error: string }>(store, now, (orders) => {
+    const cur = find(orders);
+    if (!cur) return { result: { ok: false, error: "주문 없음" } };
+    if (cur.status === "refunded") return { result: { ok: true, orderId: cur.orderId, devices: [] } };
+    const devices = cur.devices;
+    cur.status = "refunded";
+    cur.refundedAt = now;
+    cur.devices = [];
+    return { changed: true, result: { ok: true, orderId: cur.orderId, devices } };
+  });
 }
 
 /** 운영자 화면용 요약 (코드·결제번호 같은 민감한 값은 뺀다) */

@@ -90,7 +90,7 @@ describe("경로 규칙 (코드 검사)", () => {
     const src = (p: string) => readFileSync(new URL(`../src/${p}`, import.meta.url), "utf8");
     expect(src("core/phasealert.ts")).toMatch(/audience: "all"/);
     expect(src("core/phasealert.ts")).toMatch(/addChangeReport\(/);
-    expect(src("core/phasealert.ts")).toMatch(/\/me\?r=\$\{report\.id\}/);
+    expect(src("core/phasealert.ts")).toMatch(/\/me\?r=\$\{id\}/); // 알림 주소는 그 리포트 (reportUrl)
     for (const p of ["core/pipeline.ts", "mcp/tools_deep.ts", "worker/index.ts", "mcp/tools.ts"]) expect(src(p), p).not.toMatch(/audience: "all"/);
     const idx = src("worker/index.ts");
     expect(idx).not.toMatch(/\/api\/public-state/);

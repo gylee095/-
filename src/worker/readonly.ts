@@ -13,7 +13,7 @@ function noopStatement(): D1PreparedStatement {
   const s = {
     [NOOP]: true,
     bind: () => s,
-    run: async () => ({ success: true, results: [], meta: { changes: 0, rows_read: 0, rows_written: 0 } }),
+    run: async () => ({ success: true, results: [], meta: { changes: 0, rows_read: 0, rows_written: 0, dropped: true } }),
     all: async () => ({ success: true, results: [], meta: { rows_read: 0, rows_written: 0 } }),
     first: async () => null,
     raw: async () => [],

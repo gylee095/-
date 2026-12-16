@@ -4,8 +4,8 @@
 //  - Discord   : 웹훅 URL. 무료
 //  - Bark      : 무료 iOS 앱(계정 불필요). 앱이 주는 키 하나로 전송, 긴급 알림(무음 돌파) 지원. ntfy 대체로 권장
 //  - Pushover  : 유료(1회 구매). iOS 긴급 알림(무음 돌파) 가능
-import type { Store } from "./store.js";
-import { broadcastWebPush } from "./webpush.js";
+import type { KvStore } from "./store.js";
+import { broadcastWebPush, type BroadcastResult } from "./webpush.js";
 import { makeOpsSnapshot, pointToSnapshot } from "./opsnap.js";
 import type { Env } from "./types.js";
 
@@ -29,6 +29,8 @@ export interface PushResult {
   error?: string;
   /** 보낼 대상이 없어 건너뜀 — 성공으로도 실패로도 세지 않는다 (결과 목록에서 뺀다) */
   skipped?: boolean;
+  /** 웹 푸시의 등급별 결과 (손님 기기에 실제로 몇 대 갔나) */
+  web?: BroadcastResult;
 }
 
 export interface PushEnv extends Env {
@@ -76,7 +78,7 @@ export function markOwnerOnly(msg: PushMessage): PushMessage {
   return { ...msg, title: `${OWNER_ONLY_TAG} · ${msg.title}`, body: `손님에게는 가지 않은 알림이에요 (운영자에게만).\n${msg.body}` };
 }
 
-export async function sendPush(env: PushEnv, msg: PushMessage, fetchImpl: typeof fetch = fetch, store?: Pick<Store, "getKv" | "setKv">): Promise<PushResult[]> {
+export async function sendPush(env: PushEnv, msg: PushMessage, fetchImpl: typeof fetch = fetch, store?: KvStore): Promise<PushResult[]> {
   // 시험 서버는 어떤 알림도 내보내지 않는다 (12/17 점검): 시험 서버는 본 서버 데이터베이스를 읽으므로 진짜 손님 구독 목록·승인 대기 목록이 그대로 보인다.
   // 쓰기는 버려지지만 푸시는 '쓰기'가 아니라 바깥으로 나가는 요청이라, 여기서 막지 않으면 시험 서버의 [손님에게 보내기]가 진짜 손님에게 가고 기록도 남지 않는다.
   if (env.STAGING) return [{ channel: "staging", ok: false, error: "시험 서버는 알림을 보내지 않아요" }];
@@ -100,7 +102,7 @@ export async function sendPush(env: PushEnv, msg: PushMessage, fetchImpl: typeof
           const aud: Audience = msg.audience ?? "owner";
           const r = await broadcastWebPush(store, env.DASHBOARD_URL ?? "https://korea-early-warning.gylee-30d.workers.dev", { title: msg.title, body: msg.body, url: msg.url, tag: msg.tag ?? "kew" }, fetchImpl, aud === "all" ? (s) => s.who === "owner" || s.who === "paid" : (s) => s.who === "owner");
           if (!r.total) return { channel: "webpush", ok: false, error: "구독자 없음", skipped: true } as PushResult;
-          return { channel: "webpush", ok: r.sent > 0, error: r.sent ? undefined : `${r.failed}건 실패` };
+          return { channel: "webpush", ok: r.sent > 0, error: r.sent ? undefined : `${r.failed}건 실패`, web: r };
         } catch (e) {
           return { channel: "webpush", ok: false, error: String(e).slice(0, 160) };
         }

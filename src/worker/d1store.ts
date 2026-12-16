@@ -126,6 +126,18 @@ export class D1Store implements Store {
     await this.run(this.db.prepare("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)").bind(k, v));
   }
 
+  /** 지금 값이 expected 일 때만 바꾼다 — 한 문장이라 그 사이에 다른 쓰기가 끼어들 수 없다 */
+  async casKv(k: string, expected: string | undefined, v: string): Promise<boolean> {
+    const r = await this.run(
+      expected === undefined
+        ? this.db.prepare("INSERT OR IGNORE INTO kv (k, v) VALUES (?, ?)").bind(k, v)
+        : this.db.prepare("UPDATE kv SET v = ? WHERE k = ? AND v = ?").bind(v, k, expected),
+    );
+    // 시험 서버(읽기 전용)는 쓰기를 버린다 — 버려진 쓰기는 '됐다'고 답해 다시 시도하며 맴돌지 않게 한다
+    if ((r.meta as { dropped?: boolean } | undefined)?.dropped) return true;
+    return (r.meta?.changes ?? 0) > 0;
+  }
+
   async addNote(n: AgentNote): Promise<void> {
     await this.run(this.db.prepare("INSERT INTO notes (at, doc) VALUES (?, ?)").bind(n.at, JSON.stringify(n)));
   }

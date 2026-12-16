@@ -63,6 +63,8 @@ export interface Store {
   getHealth(): Promise<SourceHealth[]>;
   getKv(k: string): Promise<string | undefined>;
   setKv(k: string, v: string): Promise<void>;
+  /** 지금 값이 expected 와 같을 때만 바꾼다 (expected 가 undefined 면 아직 없을 때만). 바꿨으면 true — 여럿이 동시에 같은 줄을 고칠 때 서로 덮어쓰지 않게 (12/17 점검) */
+  casKv(k: string, expected: string | undefined, v: string): Promise<boolean>;
   addNote(n: AgentNote): Promise<void>;
   getNotes(sinceMs: number): Promise<AgentNote[]>;
   putMetrics(readings: Reading[]): Promise<void>;
@@ -78,6 +80,38 @@ export interface Store {
   /** 지표 하루 요약 · 지난 사건 (영구 보관, 30일이 지난 것) */
   getMetricDays(indicator: string, sinceDay: string): Promise<MetricDay[]>;
   getArchivedEvents(sinceMs: number, untilMs: number): Promise<CrisisEvent[]>;
+}
+
+/** 읽고-고치고-쓰기를 안전하게 하는 데 필요한 것 (casKv 가 없는 저장소는 그냥 쓴다 — 옛 테스트 대역용) */
+export type KvStore = { getKv(k: string): Promise<string | undefined>; setKv(k: string, v: string): Promise<void>; casKv?(k: string, expected: string | undefined, v: string): Promise<boolean> };
+
+/**
+ * KV 한 줄을 '읽고 → 고치고 → 쓴다'. 그 사이 다른 호출이 같은 줄을 바꿨으면 새 값을 다시 읽어 처음부터 다시 한다 (12/17 점검).
+ * 전에는 주문·구독·승인·리포트 목록을 통째로 읽어 통째로 덮어써, 동시에 들어온 결제·구독·승인 가운데 하나가 조용히 사라질 수 있었다.
+ * fn 은 여러 번 불릴 수 있으니 바깥을 바꾸지 않는다. next 가 undefined 면 쓰지 않는다.
+ */
+export async function updateKv<R>(store: KvStore, key: string, fn: (raw: string | undefined) => { next?: string; result: R }, tries = 16): Promise<R> {
+  for (let i = 0; i < tries; i++) {
+    const raw = await store.getKv(key);
+    const { next, result } = fn(raw);
+    if (next === undefined || next === raw) return result;
+    if (!store.casKv) { await store.setKv(key, next); return result; }
+    if (await store.casKv(key, raw, next)) return result;
+    // 졌으면 잠깐(매번 다른 길이로, 점점 길게) 쉬었다 다시 — 여럿이 한꺼번에 몰려도 같은 박자로 계속 부딪치지 않게
+    await new Promise((r) => setTimeout(r, Math.min(200, 4 * 2 ** i) * (0.5 + Math.random())));
+  }
+  throw new Error(`저장 충돌이 계속됨: ${key}`);
+}
+
+/** updateKv 의 JSON 판: 목록·객체 한 줄. fn 이 돌려준 next 가 undefined 면 쓰지 않는다 */
+export async function updateJson<T, R>(store: KvStore, key: string, fallback: () => T, fn: (cur: T) => { next?: T; result: R }): Promise<R> {
+  return updateKv(store, key, (raw) => {
+    let cur: T;
+    // 저장된 값이 깨져 있으면 빈 값으로 덮어쓰지 않고 멈춘다 — 주문·구독 목록을 통째로 잃는 것보다 한 번 실패하는 편이 낫다
+    try { cur = raw ? (JSON.parse(raw) as T) : fallback(); } catch { throw new Error(`저장된 값을 읽을 수 없음: ${key}`); }
+    const { next, result } = fn(cur);
+    return { next: next === undefined ? undefined : JSON.stringify(next), result };
+  });
 }
 
 export function healthOf(r: CollectResult): SourceHealth {
@@ -154,6 +188,12 @@ export class MemoryStore implements Store {
   async setKv(k: string, v: string) {
     this.s.kv[k] = v;
     await this.save();
+  }
+  async casKv(k: string, expected: string | undefined, v: string) {
+    if (this.s.kv[k] !== expected) return false;
+    this.s.kv[k] = v;
+    await this.save();
+    return true;
   }
   async addNote(n: AgentNote) {
     this.s.notes.push(n);

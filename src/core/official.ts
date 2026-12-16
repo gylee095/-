@@ -183,15 +183,23 @@ export function applyOfficial(w: WarRisk, off: Official | undefined, prev: Offic
 
 type Kv = { getKv(k: string): Promise<string | undefined>; setKv(k: string, v: string): Promise<void> };
 
-/** 5분 주기에서: 정할 때가 되면 새 공식 판정을 저장하고 직전 것을 '어제'로 남긴다 */
+/**
+ * 5분 주기에서: 정할 때가 되면 새 공식 판정을 저장하고 직전 것을 '어제'로 남긴다.
+ * 화면의 단계는 '손님이 아는 단계'를 따른다 (12/17 점검): 기억(risk:phase_notify)의 단계는 손님에게 실제로 보낸 뒤에만 바뀐다.
+ * 계산값이 그와 다른 동안(승인 대기 중이거나 운영자가 보내지 않기로 함) 아침 판정은 단계·확률 범위를 직전 판정 그대로 둔다 —
+ * 전에는 [보내지 않기]를 눌러도 다음 날 아침 그 단계가 오늘의 판정이 되고, 그때 결제한 손님의 첫 리포트가 됐다.
+ */
 export async function updateOfficial(store: Kv, live: WarRisk, now: number): Promise<Official["reason"] | undefined> {
   const raw = await store.getKv(OFFICIAL_KEY);
   const cur = raw ? (JSON.parse(raw) as Official) : undefined;
   const pn = await store.getKv("risk:phase_notify");
-  const confirmed = pn ? (JSON.parse(pn) as { phase?: number }).phase : undefined;
-  const reason = officialDue(cur, live, confirmed, now);
+  const told = pn ? (JSON.parse(pn) as { phase?: number }).phase : undefined;
+  const reason = officialDue(cur, live, told, now);
   if (!reason) return undefined;
+  const fresh = makeOfficial(live, now, reason);
+  const disputed = !!cur && told !== undefined && live.phase !== told && cur.phase === told;
+  const next: Official = disputed ? { ...fresh, phase: cur!.phase, phaseLabel: cur!.phaseLabel, clash30d: cur!.clash30d, war30d: cur!.war30d, gauge: cur!.gauge, vsUsual: cur!.vsUsual, why: cur!.why, readiness: cur!.readiness } : fresh;
   if (cur) await store.setKv(OFFICIAL_PREV_KEY, JSON.stringify(cur));
-  await store.setKv(OFFICIAL_KEY, JSON.stringify(makeOfficial(live, now, reason)));
+  await store.setKv(OFFICIAL_KEY, JSON.stringify(next));
   return reason;
 }

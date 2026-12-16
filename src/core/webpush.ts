@@ -128,23 +128,27 @@ export async function sendWebPush(keys: VapidKeys, sub: PushSubscriptionJson, pa
 }
 
 // ── 구독 저장과 발송 (KV 한 줄에 구독 목록, 키 쌍은 처음 한 번 만들어 KV 에 둔다) ──
-import type { Store } from "./store.js";
+import { updateJson, type KvStore, type Store } from "./store.js";
 
 export const SUBS_KEY = "webpush:subs";
 /** 마지막 일괄 발송 결과 (점검용 — 주소는 남기지 않는다) */
 export const PUSH_LAST_KEY = "push:last";
 
 /** 브라우저가 구독을 새로 바꿨을 때(서비스 워커의 pushsubscriptionchange): 옛 주소를 새 주소로 바꾼다. 옛 주소를 아는 쪽만 할 수 있다 */
-export async function renewSub(store: Pick<Store, "getKv" | "setKv">, oldEndpoint: string, sub: PushSubscriptionJson, now: number): Promise<boolean> {
+export async function renewSub(store: KvStore, oldEndpoint: string, sub: PushSubscriptionJson, now: number): Promise<boolean> {
   if (!sub?.endpoint?.startsWith("https://") || !sub.keys?.p256dh || !sub.keys?.auth) return false;
-  const all = await loadSubs(store);
-  const prev = all.find((s) => s.endpoint === oldEndpoint);
-  if (!prev) return false;
-  const rest = all.filter((s) => s.endpoint !== oldEndpoint && s.endpoint !== sub.endpoint);
-  rest.push({ endpoint: sub.endpoint, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth }, at: prev.at ?? now, who: prev.who });
-  await store.setKv(SUBS_KEY, JSON.stringify(rest));
-  return true;
+  return mutateSubs(store, (all) => {
+    const prev = all.find((s) => s.endpoint === oldEndpoint);
+    if (!prev) return { result: false };
+    const rest = all.filter((s) => s.endpoint !== oldEndpoint && s.endpoint !== sub.endpoint);
+    rest.push({ endpoint: sub.endpoint, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth }, at: prev.at ?? now, who: prev.who });
+    return { next: rest, result: true };
+  });
 }
+/** 구독 목록을 고칠 때는 늘 이 길로 (12/17 점검): 목록 한 줄을 통째로 덮어써, 발송 중에 켠 손님 폰이 목록에서 사라질 수 있었다 */
+const mutateSubs = <R>(store: KvStore, fn: (subs: StoredSub[]) => { next?: StoredSub[]; result: R }) => updateJson<StoredSub[], R>(store, SUBS_KEY, () => [], fn);
+/** 한 번의 발송에서 보내는 기기 수 한도 — Cloudflare 무료 요금제는 호출 한 번에 바깥 요청 50개까지다. 넘으면 손님 기기부터 보내고 나머지는 '못 보냄'으로 센다 */
+export const MAX_FANOUT = 40;
 export const VAPID_KEY = "webpush:vapid";
 export const MAX_SUBS = 5000;
 
@@ -174,38 +178,52 @@ export async function loadSubs(store: Pick<Store, "getKv">): Promise<StoredSub[]
 }
 
 /** 구독 추가 (같은 주소는 하나만) */
-export async function addSub(store: Pick<Store, "getKv" | "setKv">, sub: PushSubscriptionJson, who: string, now: number): Promise<{ count: number; who: string }> {
+export async function addSub(store: KvStore, sub: PushSubscriptionJson, who: string, now: number): Promise<{ count: number; who: string }> {
   if (!sub?.endpoint?.startsWith("https://") || !sub.keys?.p256dh || !sub.keys?.auth) throw new Error("구독 정보 형식 오류");
-  const all = await loadSubs(store);
-  const prev = all.find((s) => s.endpoint === sub.endpoint);
-  const subs = all.filter((s) => s.endpoint !== sub.endpoint);
-  // 같은 기기가 로그인 뒤 다시 등록하면 owner 로 올린다. owner 였던 것을 public 으로 내리지는 않는다 (로그아웃 상태로 다시 눌러도)
-  // 올라간 등급은 내려가지 않는다: owner 는 늘 owner, paid 는 public 으로 떨어지지 않는다
-  const finalWho = prev?.who === "owner" ? "owner" : prev?.who === "paid" && who === "public" ? "paid" : who;
-  subs.push({ endpoint: sub.endpoint, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth }, at: prev?.at ?? now, who: finalWho });
-  if (subs.length > MAX_SUBS) subs.splice(0, subs.length - MAX_SUBS);
-  await store.setKv(SUBS_KEY, JSON.stringify(subs));
-  return { count: subs.length, who: finalWho };
+  return mutateSubs(store, (all) => {
+    const prev = all.find((s) => s.endpoint === sub.endpoint);
+    const subs = all.filter((s) => s.endpoint !== sub.endpoint);
+    // 같은 기기가 로그인 뒤 다시 등록하면 owner 로 올린다. owner 였던 것을 public 으로 내리지는 않는다 (로그아웃 상태로 다시 눌러도)
+    // 올라간 등급은 내려가지 않는다: owner 는 늘 owner, paid 는 public 으로 떨어지지 않는다
+    const finalWho = prev?.who === "owner" ? "owner" : prev?.who === "paid" && who === "public" ? "paid" : who;
+    subs.push({ endpoint: sub.endpoint, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth }, at: prev?.at ?? now, who: finalWho });
+    // 자리가 모자라면 등급 없는 것(public)부터 내보낸다 — 결제한 손님·운영자 기기는 밀려나지 않는다
+    for (let i = 0; subs.length > MAX_SUBS && i < subs.length; ) { if (subs[i].who !== "owner" && subs[i].who !== "paid") subs.splice(i, 1); else i++; }
+    return { next: subs, result: { count: subs.length, who: finalWho } };
+  });
 }
 
-export async function removeSub(store: Pick<Store, "getKv" | "setKv">, endpoint: string): Promise<{ count: number }> {
-  const subs = (await loadSubs(store)).filter((s) => s.endpoint !== endpoint);
-  await store.setKv(SUBS_KEY, JSON.stringify(subs));
-  return { count: subs.length };
+export async function removeSub(store: KvStore, endpoint: string): Promise<{ count: number }> {
+  return mutateSubs(store, (all) => {
+    const subs = all.filter((s) => s.endpoint !== endpoint);
+    return { next: subs.length === all.length ? undefined : subs, result: { count: subs.length } };
+  });
 }
 
-/** 모든 구독자에게 보내고, 끝난 구독(410·404)과 세 번 넘게 실패한 구독은 지운다 */
+export interface BroadcastResult {
+  sent: number; failed: number; removed: number; total: number;
+  /** 한 번에 보낼 수 있는 수를 넘어 이번에 보내지 못한 기기 */
+  skipped: number;
+  /** 등급별(owner·paid·그 밖) 성공·실패 — '보냈다'가 운영자 기기만 성공한 것인지 손님 기기까지 간 것인지 구분하려고 (12/17 점검) */
+  by: Record<string, { sent: number; failed: number }>;
+}
+
+/** 구독자에게 보내고, 끝난 구독(410·404)은 지운다. 결과는 등급별로 센다 */
 export async function broadcastWebPush(
-  store: Pick<Store, "getKv" | "setKv">,
+  store: KvStore,
   subject: string,
   payload: { title: string; body: string; url?: string; tag?: string },
   fetchImpl: typeof fetch = fetch,
   only?: (s: StoredSub) => boolean,
-): Promise<{ sent: number; failed: number; removed: number; total: number }> {
+): Promise<BroadcastResult> {
   const subs = await loadSubs(store);
-  if (!subs.length) return { sent: 0, failed: 0, removed: 0, total: 0 };
+  if (!subs.length) return { sent: 0, failed: 0, removed: 0, total: 0, skipped: 0, by: {} };
   const keys = await loadVapid(store, subject);
-  const targets = only ? subs.filter(only) : subs;
+  const wanted = only ? subs.filter(only) : subs;
+  // 손님 기기 먼저 — 한도를 넘을 때 잘리는 쪽이 운영자 기기가 되게
+  const ordered = [...wanted.filter((s) => s.who === "paid"), ...wanted.filter((s) => s.who !== "paid")];
+  const targets = ordered.slice(0, MAX_FANOUT);
+  const skipped = ordered.length - targets.length;
   const auth = new Map<string, Promise<string>>();
   const authFor = (endpoint: string) => {
     const o = new URL(endpoint).origin;
@@ -213,22 +231,33 @@ export async function broadcastWebPush(
     return auth.get(o)!;
   };
   const results = await Promise.all(targets.map(async (s) => sendWebPush(keys, s, payload, fetchImpl, 24 * 3600, await authFor(s.endpoint))));
-  let sent = 0, failed = 0, removed = 0;
-  const keep: StoredSub[] = [];
+  let sent = 0, failed = 0;
+  const by: BroadcastResult["by"] = {};
   const byEndpoint = new Map(targets.map((s, i) => [s.endpoint, results[i]]));
-  for (const s of subs) {
-    const r = byEndpoint.get(s.endpoint);
-    if (!r) { keep.push(s); continue; }
-    if (r.ok) { sent++; const { lastStatus: _l, ...rest } = s; keep.push({ ...rest, fails: 0 }); continue; }
-    failed++;
-    const fails = (s.fails ?? 0) + 1;
-    // 지우는 것은 푸시 서버가 '이 구독은 끝났다'(404·410)고 할 때만 (11/24): 전에는 일시 오류 세 번에도 지워, 손님 폰은 켜져 있다고 믿는데 서버 목록에서는 빠졌다
-    if (r.gone) removed++;
-    else keep.push({ ...s, fails, ...(r.status ? { lastStatus: r.status } : {}) });
-  }
-  if (removed || failed || sent) await store.setKv(SUBS_KEY, JSON.stringify(keep));
+  targets.forEach((s, i) => {
+    const g = (by[s.who ?? "public"] ??= { sent: 0, failed: 0 });
+    if (results[i].ok) { sent++; g.sent++; } else { failed++; g.failed++; }
+  });
+  // 결과는 '방금 다시 읽은 목록'에 기기별로만 반영한다 — 보내는 몇 초 사이에 새로 켠 기기·끈 기기를 덮어쓰지 않는다. 바뀐 것이 없으면 쓰지 않는다
+  const removed = await mutateSubs(store, (fresh) => {
+    let gone = 0, changed = false;
+    const keep: StoredSub[] = [];
+    for (const s of fresh) {
+      const r = byEndpoint.get(s.endpoint);
+      if (!r) { keep.push(s); continue; }
+      if (r.ok) {
+        if (s.fails || s.lastStatus !== undefined) { const { lastStatus: _l, ...rest } = s; keep.push({ ...rest, fails: 0 }); changed = true; } else keep.push(s);
+        continue;
+      }
+      changed = true;
+      // 지우는 것은 푸시 서버가 '이 구독은 끝났다'(404·410)고 할 때만 (11/24): 전에는 일시 오류 세 번에도 지워, 손님 폰은 켜져 있다고 믿는데 서버 목록에서는 빠졌다
+      if (r.gone) gone++;
+      else keep.push({ ...s, fails: (s.fails ?? 0) + 1, ...(r.status ? { lastStatus: r.status } : {}) });
+    }
+    return { next: changed ? keep : undefined, result: gone };
+  }).catch(() => 0);
   const statuses: Record<string, number> = {};
   for (const r of results) if (!r.ok) statuses[String(r.status ?? "network")] = (statuses[String(r.status ?? "network")] ?? 0) + 1;
-  await store.setKv(PUSH_LAST_KEY, JSON.stringify({ at: Date.now(), title: payload.title.slice(0, 60), total: targets.length, sent, failed, removed, statuses })).catch(() => undefined);
-  return { sent, failed, removed, total: targets.length };
+  await store.setKv(PUSH_LAST_KEY, JSON.stringify({ at: Date.now(), title: payload.title.slice(0, 60), total: targets.length, sent, failed, removed, skipped, by, statuses })).catch(() => undefined);
+  return { sent, failed, removed, total: targets.length, skipped, by };
 }

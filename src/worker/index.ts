@@ -1,6 +1,6 @@
 // Cloudflare Worker: 5분 크론 감시 사이클 + 원격 MCP 커넥터 + 모바일 대시보드
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { notifyPhaseChange } from "../core/phasealert.js";
+import { notifyPhaseChange, queueEventAlerts, withQueuedEvents } from "../core/phasealert.js";
 import { addSub, loadSubs, loadVapid, removeSub, renewSub, sendWebPush, type PushSubscriptionJson } from "../core/webpush.js";
 import { ICON_SVG, OPS_MANIFEST, SERVICE_WORKER_JS, WEB_MANIFEST } from "./pwa.js";
 import { renewOrderDevice, browserKind, viaLabel, DEVICES_PER_CODE, PAYAPP_PAYTYPES, PRODUCT_NAME, SHOP_NAME, attachStartReport, billingSummary, setExtraReports, createOrder, loadOrders, markOwn, paymentPush, handlePayAppNotice, orderStatus, paidOrderByCode, payAppConfig, redeemCode, refundOrder } from "../core/billing.js";
@@ -198,6 +198,8 @@ export default {
       // 1분 주기는 새 속보가 있을 때만 상관분석까지 간다 (나머지는 5분 주기가 매번 전체를 돈다)
       const report = await runAndRecord(env, store, ctrl.scheduledTime, `cron ${ctrl.cron}`, group, ctrl.cron === "* * * * *");
       if (!report || "error" in report) return;
+      // 손님 알림 ③ 후보 (12/17 점검): 어느 주기에서 나간 사건 알림이든 줄에 세워 둔다 — 5분 판정이 한 시간 동안 꺼내 본다 (phasealert.ts)
+      await queueEventAlerts(store, report.alerts, report.at).catch(() => 0);
       // 스레드 자동 홍보: 이번 바퀴에 사건 알림이 나갔으면 공개 글 하나 (threads.ts). 하루 한 번은 토큰을 새로 받아 둔다
       if (env.THREADS_ACCESS_TOKEN) {
         const th = await import("../core/threads.js");
@@ -235,16 +237,21 @@ export default {
           }
           // 알림은 단계가 실제로 바뀌었을 때만 (2026-11-03) — 사건 알림은 파이프라인이 따로 바로 보낸다
           // 단계 알림은 5분마다 하는 계산(live)으로 판단한다 — 공식 판정(하루 한 번)으로 하면 바뀐 단계를 늦게 알게 된다
-          let customerAlert: string | undefined; // 이번 바퀴에 손님 알림이 나갔으면 분석관을 깨운다 (deep.ts)
+          let customerAlert: string | undefined; // 이번 바퀴에 손님 알림 승인 요청이 생겼으면 분석관을 깨운다 (deep.ts) — 운영자가 보낼지 정할 때 분석이 붙어 있게
           const phaseRes = await notifyPhaseChange(store, env, st.warRisk.live, report.at, fetch, freezeState(st as unknown as Record<string, unknown>)).catch(async (e) => {
             await store.setKv("phase_notify:last_error", JSON.stringify({ at: report.at, error: String((e as Error)?.message ?? e).slice(0, 300) })).catch(() => {});
           });
-          if (phaseRes && phaseRes.sent && phaseRes.sent.direction === "up") customerAlert = phaseRes.sent.title; // 가라앉았다는 마무리 알림으로는 깨우지 않는다
-          // 손님 알림 ③ 큰 사건 (11/17): 이번 바퀴에 운영자 사건 알림이 나간 북한 발사·포격이 있으면 '단계는 그대로인지'와 함께 손님에게도 (phasealert.ts, 하루 한 번)
-          if (report.alerts.some((x) => x.sent)) {
+          if (phaseRes && phaseRes.requested && phaseRes.requested.direction === "up") customerAlert = phaseRes.requested.title; // 가라앉았다는 마무리 알림으로는 깨우지 않는다
+          // 손님 알림 ③ 큰 사건 (11/17): 운영자 사건 알림이 나간 북한 발사·포격이 있으면 '단계는 그대로인지'와 함께 손님 알림 승인을 요청한다 (phasealert.ts, 하루 한 번).
+          // 이번 바퀴 것만이 아니라 줄에 서 있는 것(1분·15분 주기에서 나간 것, 한 시간 안)도 함께 본다 — 처음에는 미확인이라 못 올린 사건이 확인되면 그때 올라간다
+          const merged = await withQueuedEvents(store, report, report.at).catch(() => report);
+          if (merged.alerts.some((x) => x.sent)) {
             const { notifyCustomerEvent } = await import("../core/phasealert.js");
-            const evRes = await notifyCustomerEvent(store, env, st.warRisk.live, report, report.at, fetch, freezeState(st as unknown as Record<string, unknown>)).catch(() => undefined);
-            if (evRes?.sent) customerAlert = evRes.sent.title;
+            const evRes = await notifyCustomerEvent(store, env, st.warRisk.live, merged, report.at, fetch, freezeState(st as unknown as Record<string, unknown>)).catch(async (e) => {
+              await store.setKv("phase_notify:last_error", JSON.stringify({ at: report.at, error: `사건 알림: ${String((e as Error)?.message ?? e).slice(0, 280)}` })).catch(() => {});
+              return undefined;
+            });
+            if (evRes?.requested) customerAlert = evRes.requested.title;
           }
           // 오늘의 판정 (11/6): 오전 8시에 한 번, 또는 확인된 단계가 바뀌면 바로 새로 정한다
           await updateOfficial(store, st.warRisk.live, report.at).catch(() => undefined);
@@ -429,8 +436,13 @@ async function route(req: Request, url: URL, env: Env, store: D1Store): Promise<
     const cfg = payAppConfig(env);
     if (!cfg) return new Response("FAIL", { status: 503 });
     const form = Object.fromEntries(new URLSearchParams(await req.text()));
-    const r = await handlePayAppNotice(store, cfg, form, Date.now());
+    // 보낸 곳(통신망 번호)은 기록과 '평소와 다른 통보' 판단에만 쓴다. 해시 강제는 기록으로 확인된 뒤 PAYAPP_REQUIRE_HASH=1 로 켠다 (billing.ts NoticeShape)
+    const asn = (req as unknown as { cf?: { asn?: number } }).cf?.asn;
+    const r = await handlePayAppNotice(store, cfg, form, Date.now(), { from: asn ? `AS${asn}` : undefined, requireHash: (env as { PAYAPP_REQUIRE_HASH?: string }).PAYAPP_REQUIRE_HASH === "1" });
     if (r.reply === "SUCCESS" && r.action === "revoked") for (const ep of r.devices) await removeSub(store, ep);
+    if (r.reply === "SUCCESS" && r.unusual && r.order) {
+      await sendPush(env, { title: "💳 평소와 다른 결제 통보 — 확인해 주세요", body: `${r.unusual}.\n주문 …${r.order.orderId.slice(-4)} 가 페이앱 관리 화면의 결제 내역에 있는지 확인해 주세요. 없으면 꾸며 낸 통보일 수 있어요 — Claude 에게 알려 주세요.`, priority: 4, url: env.DASHBOARD_URL ? `${env.DASHBOARD_URL}/ops/app` : undefined, tag: `kew-pay-check-${r.order.orderId}` }, fetch, store).catch(() => []);
+    }
     if (r.reply === "SUCCESS" && r.action === "paid" && r.order) {
       // 결제하자마자 받는 첫 리포트 (빈 알림함 방지)
       // 그 순간의 대시보드 전체도 함께 얼린다 (고객은 리포트를 열면 처음부터 보던 대시보드를 본다)
@@ -540,7 +552,10 @@ async function route(req: Request, url: URL, env: Env, store: D1Store): Promise<
     // 운영자 알림 목록 (11/6): 운영자 알림(그때 화면) + 단계 변화 리포트, 최신이 위. 실시간 대시보드는 목록 화면의 운영자 전용 버튼으로
     const sign = async (id: string) => `${url.origin}/ops/r/${encodeURIComponent(id)}?s=${await snapSig(env.KEW_SECRET!, id)}`;
     const ops = (await loadOpsSnaps(store)).map((x) => ({ id: x.id, at: x.at, headline: x.title, kind: "ops" as const }));
-    const phase = (await loadReports(store)).filter((r) => r.kind === "change").map((r) => ({ id: r.id, at: r.at, headline: r.headline, kind: "change" as const, phase: r.phase, direction: r.direction }));
+    // 리포트마다 '손님에게 갔는지'를 붙인다 (12/17 점검: 전에는 승인 대기·보내지 않은 것까지 모두 '손님도 받음'으로 보였다). 승인 기록이 없는 옛 리포트는 숨김 표시로만 가린다
+    const { loadApprovals: loadAp } = await import("../core/phasealert.js");
+    const apBy = new Map((await loadAp(store)).filter((a) => a.reportId).map((a) => [a.reportId!, a]));
+    const phase = (await loadReports(store)).filter((r) => r.kind === "change").map((r) => { const a = apBy.get(r.id); return { id: r.id, at: r.at, headline: r.headline, kind: "change" as const, phase: r.phase, direction: r.direction, to: a ? a.status : r.held ? "held" : "sent", ...(a?.delivery ? { devices: a.delivery.paid.sent } : {}) }; });
     const items = [...ops, ...phase].sort((a, b) => b.at - a.at).slice(0, 200);
     return json({ items: await Promise.all(items.map(async (x) => ({ ...x, url: await sign(x.id) }))) });
   }
@@ -729,8 +744,10 @@ async function route(req: Request, url: URL, env: Env, store: D1Store): Promise<
   if (url.pathname === "/api/ops/approvals" && req.method === "GET") {
     const { loadApprovals } = await import("../core/phasealert.js");
     // 승인 전에 그때의 대시보드를 볼 수 있게 서명한 주소를 함께 준다 (12/1 사용자: "보내기 전에 그 당시 대시보드를 확인하고 보내게")
+    // 그때 화면이 있는지는 리포트 목록으로만 본다 — 전에는 0.5MB 짜리 화면을 스무 장까지 읽어 '있는지'만 확인했다 (12/17 점검)
     const items = (await loadApprovals(store)).slice().reverse().slice(0, 20);
-    return json({ items: await Promise.all(items.map(async (a) => ({ ...a, ...(a.reportId && (await loadFull(store, a.reportId)) ? { view: `${url.origin}/ops/r/${encodeURIComponent(a.reportId)}?s=${await snapSig(env.KEW_SECRET!, a.reportId)}` } : {}) }))) });
+    const known = new Set((await loadReports(store).catch(() => [])).map((r) => r.id));
+    return json({ now: Date.now(), items: await Promise.all(items.map(async (a) => ({ ...a, ...(a.reportId && known.has(a.reportId) ? { view: `${url.origin}/ops/r/${encodeURIComponent(a.reportId)}?s=${await snapSig(env.KEW_SECRET!, a.reportId)}` } : {}) }))) });
   }
   if (url.pathname === "/api/ops/approvals" && req.method === "POST") {
     // 손님 알림 승인·거절 (12/1) — 운영자 열쇠가 있어야 한다
@@ -749,7 +766,7 @@ async function route(req: Request, url: URL, env: Env, store: D1Store): Promise<
     if (body.reopen) {
       // '보내지 않음'을 다시 승인 대기로 (12/1: 배포 직후 옛 코드가 '다시 만들기' 요청을 '보내지 않기'로 처리했다). 손님에게 안 간 것만
       const { reopenApproval } = await import("../core/phasealert.js");
-      return json(await reopenApproval(store, body.id));
+      return json(await reopenApproval(store, body.id, Date.now()));
     }
     // 보내기·보내지 않기는 send 가 true/false 로 분명할 때만 처리한다 — 모르는 요청이 '보내지 않기'로 처리되지 않게
     if (!body.refresh && typeof body.send !== "boolean") return json({ error: "send(true/false)·refresh·reopen·event 중 하나가 필요" }, 400);
@@ -759,8 +776,9 @@ async function route(req: Request, url: URL, env: Env, store: D1Store): Promise<
       const { refreshApproval } = await import("../core/phasealert.js");
       return json(await refreshApproval(store, env, body.id, st.warRisk.live, Date.now(), freezeState(st as unknown as Record<string, unknown>)));
     }
+    // 누가 처리했나: 운영자 앱의 버튼은 표시(X-Kew-Client: ops-app)를 달아 보낸다. 표시 없이 온 결정(직접 호출)은 처리하되 운영자에게 바로 알린다
     const { decideApproval } = await import("../core/phasealert.js");
-    return json(await decideApproval(store, env, body.id, body.send === true, Date.now()));
+    return json(await decideApproval(store, env, body.id, body.send === true, Date.now(), fetch, req.headers.get("x-kew-client") === "ops-app" ? "app" : "api"));
   }
   if (url.pathname === "/api/ops/phase-correction" && req.method === "POST") {
     // 잘못 나간 단계 알림 정정 (12/1). send=false 면 알림이 기억하는 단계만 지금 계산값으로 되돌린다(자동 '내려갔어요' 알림을 막는다). send=true 는 운영자가 문구를 승인한 뒤에만
@@ -771,13 +789,12 @@ async function route(req: Request, url: URL, env: Env, store: D1Store): Promise<
     return json(await correctPhaseAlert(store, env, st.warRisk.live, Date.now(), { title: String(body.title ?? ""), body: String(body.body ?? ""), send: body.send === true }, fetch, freezeState(st as unknown as Record<string, unknown>)));
   }
   if (url.pathname === "/api/ops/test-alert" && req.method === "POST") {
-    // 손님용 알림 길 전체를 운영자가 직접 시험한다. 실제 손님이 한 명이라도 있으면 그 손님에게도 가므로 막는다 (force 로만).
-    // paid 는 운영자 본인 결제를 뺀 수다(11/17) — 예전 '둘 이상'은 본인 결제를 세던 때의 기준이라 손님이 딱 한 명이면 그대로 나갔다 (12/17 점검)
+    // 손님용 알림 길 전체를 시험한다. 여기서는 승인 요청만 만든다 — 손님에게는 운영자가 앱에서 [손님에게 보내기]를 눌러야 간다 (12/17 점검: 전에는 force=1 이면 승인 없이 바로 나갔다)
     const sum = await billingSummary(store, Date.now());
-    if (sum.paid > 0 && url.searchParams.get("force") !== "1") return json({ error: `결제한 손님이 ${sum.paid}명이라 테스트 알림을 보내지 않았어요` }, 409);
     const st = await buildState(store, Date.now() - 168 * 3600_000, env.DISABLED_SOURCES);
-    const { sendTestAlert } = await import("../core/phasealert.js");
-    return json({ paid: sum.paid, ...(await sendTestAlert(store, env, st.warRisk.live, Date.now(), fetch, freezeState(st as unknown as Record<string, unknown>))) });
+    const { requestTestAlert } = await import("../core/phasealert.js");
+    const r = await requestTestAlert(store, env, st.warRisk.live, Date.now(), fetch, freezeState(st as unknown as Record<string, unknown>));
+    return json({ paid: sum.paid, requested: true, sentToCustomers: false, message: `승인 요청을 만들었어요. 운영자 앱에서 [손님에게 보내기]를 눌러야 손님 ${sum.paid}명에게 가요.`, reportId: r.reportId, approval: r.approval.id });
   }
   if (url.pathname === "/api/test-push" && req.method === "POST") {
     // 테스트 푸시도 실제 알림과 같은 모양으로 — 지금 상황·어제 대비·대시보드 주소 (2026-11-04)

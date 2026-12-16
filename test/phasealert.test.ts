@@ -3,7 +3,7 @@
 import { RUBRIC_VERSION } from "../src/core/rubric.js";
 import { DIGEST_ON, digestDue, digestMessage, realSigns } from "../src/core/phasealert.js";
 import { describe, expect, it } from "vitest";
-import { decidePhaseAlert, notifyPhaseChange, PHASE_STATE_KEY, DOWN_HOLD_MS, PHASE_ALERTS_PER_DAY, type PhaseNotifyState } from "../src/core/phasealert.js";
+import { applyEffect, decidePhaseAlert, loadApprovals, notifyPhaseChange, PHASE_STATE_KEY, DOWN_HOLD_MS, PHASE_ALERTS_PER_DAY, type PhaseNotifyState } from "../src/core/phasealert.js";
 import { deepPushDecision } from "../src/core/deep.js";
 import { MemoryStore } from "../src/core/store.js";
 import type { WarRisk } from "../src/core/warrisk.js";
@@ -50,7 +50,39 @@ describe("단계 알림 판단", () => {
     expect(r2.message?.body).toMatch(/\n지금 한반도 상황 : 3단계 위기 \(나빠짐 : 30일 국지 충돌 약 15%\)\n/);
     expect(r2.message?.body).toMatch(/평소 약 2%의 8\.3배/);
     expect(r2.message?.priority).toBe(4);
-    expect(r2.state.phase).toBe(3);
+    // 12/17: 여기까지는 '물어봤다'일 뿐이다 — 손님이 아는 단계는 운영자가 보낸 뒤에야 바뀐다
+    expect(r2.state.phase).toBe(2);
+    expect(r2.state.asked).toMatchObject({ phase: 3, at: NOW + 5 * MIN });
+    expect(r2.effect).toEqual({ kind: "phase", phase: 3, from: 2, sub: false });
+    // 같은 단계가 이어지는 동안은 다시 묻지 않는다 (대기 중이든, 보내지 않기로 했든)
+    expect(decidePhaseAlert(r2.state, w(3), NOW + 10 * MIN).message).toBeUndefined();
+    expect(decidePhaseAlert(r2.state, w(3), NOW + 30 * H).message).toBeUndefined();
+    // 보낸 뒤: 단계·하루 횟수·마지막으로 보낸 시각이 그때 바뀐다
+    expect(applyEffect(r2.state, r2.effect, NOW + 6 * MIN)).toMatchObject({ phase: 3, lastSentAt: NOW + 6 * MIN, sent: { "2026-11-03": 1 } });
+    expect(applyEffect(r2.state, r2.effect, NOW + 6 * MIN).asked).toBeUndefined();
+  });
+
+  it("보내지 않기로 한 뒤: 계산값이 손님이 아는 단계로 돌아오면 아무 일도 없다 — 듣지 못한 '3단계'에서 '내려갔어요'를 묻지 않는다 (12/17)", () => {
+    let st: PhaseNotifyState = { phase: 2, at: NOW, pending: { phase: 3, since: NOW, seen: 1 } };
+    const ask = decidePhaseAlert(st, w(3), NOW + 5 * MIN);
+    expect(ask.message?.direction).toBe("up");
+    st = ask.state; // 운영자가 [보내지 않기] — 기억은 그대로다 (손님은 2단계로 안다)
+    for (const t of [10 * MIN, 3 * H, 7 * H, 30 * H]) {
+      const r = decidePhaseAlert(st, w(2), NOW + t);
+      expect(r.message).toBeUndefined();
+      expect(r.state.phase).toBe(2);
+      expect(r.state.asked).toBeUndefined();
+      expect(r.state.pending).toBeUndefined();
+      st = r.state;
+    }
+    expect(st.sent?.["2026-11-03"] ?? 0).toBe(0); // 보낸 적이 없으니 하루 횟수도 그대로
+    // 그 뒤 다시 3단계가 되면 새 일이다 — 확인을 거쳐 다시 묻는다
+    const again = decidePhaseAlert(decidePhaseAlert(st, w(3), NOW + 31 * H).state, w(3), NOW + 31 * H + 5 * MIN);
+    expect(again.message?.title).toMatch(/^3단계 위기 .* 나빠짐 · 2단계 긴장에서$/);
+    // 보내지 않기로 한 3단계에서 4단계로 더 오르면 '2단계에서'로 묻는다
+    const higher = decidePhaseAlert(decidePhaseAlert(ask.state, w(4), NOW + 2 * H).state, w(4), NOW + 2 * H + 5 * MIN);
+    expect(higher.message?.title).toMatch(/^4단계 임박 .* 나빠짐 · 2단계 긴장에서$/);
+    expect(higher.effect).toMatchObject({ kind: "phase", phase: 4, from: 2 });
   });
 
   it("내려감: 6시간 넘게 이어져야 알린다, 그 사이 다시 오르면 없던 일", () => {
@@ -68,16 +100,24 @@ describe("단계 알림 판단", () => {
     expect(again.state.pending).toBeUndefined();
   });
 
-  it("하루 한도를 넘으면 단계만 바꿔 기억하고 알리지 않는다 — 단, 위기(3단계) 이상으로 오르는 알림은 한도와 상관없이 보낸다", () => {
+  it("하루 한도를 넘으면 묻지 않고 기다린다 (손님이 아는 단계는 그대로) — 단, 위기(3단계) 이상으로 오르는 알림은 한도와 상관없이 묻는다", () => {
     const day = "2026-11-03";
     const down: PhaseNotifyState = { phase: 2, at: NOW, sent: { [day]: PHASE_ALERTS_PER_DAY }, pending: { phase: 1, since: NOW - 7 * 3600_000, seen: 9 } };
     const r = decidePhaseAlert(down, w(1), NOW);
     expect(r.message).toBeUndefined();
-    expect(r.state.phase).toBe(1);
+    // 12/17: 전에는 여기서 '1단계'로 말없이 바꿔 기억했다 — 손님은 2단계로 알고 있는데 화면·다음 알림만 1단계 기준이 됐다
+    expect(r.state.phase).toBe(2);
+    expect(r.state.pending?.phase).toBe(1);
+    // 다음 날(한도가 풀리면) 묻는다
+    expect(decidePhaseAlert(r.state, w(1), NOW + 24 * H).message?.direction).toBe("down");
+    // 한도는 '보낸 것 + 승인을 기다리는 것'으로 센다
+    const waiting: PhaseNotifyState = { phase: 2, at: NOW, pending: { phase: 1, since: NOW - 7 * 3600_000, seen: 9 } };
+    expect(decidePhaseAlert(waiting, w(1), NOW, { open: PHASE_ALERTS_PER_DAY }).message).toBeUndefined();
+    expect(decidePhaseAlert(waiting, w(1), NOW, { open: PHASE_ALERTS_PER_DAY - 1 }).message).toBeDefined();
     const up: PhaseNotifyState = { phase: 2, at: NOW, sent: { [day]: PHASE_ALERTS_PER_DAY }, pending: { phase: 3, since: NOW - 5 * MIN, seen: 1 } };
     const r2 = decidePhaseAlert(up, w(3), NOW);
     expect(r2.message?.direction).toBe("up");
-    expect(r2.state.phase).toBe(3);
+    expect(r2.state.asked?.phase).toBe(3);
   });
   it("같은 긴장 단계 안에서: 배경만으로 긴장이다가 실제 징조·움직임이 나타나면 두 번 확인 뒤 한 번 알린다 (12시간 안에는 되풀이하지 않는다)", () => {
     const prox = (signs: number, moves: number) => ({ index: 20, vs: { days: 0 }, rubric: { signs, moves, context: 6, surprise: moves >= 3 && signs < 3 } }) as any;
@@ -89,7 +129,19 @@ describe("단계 알림 판단", () => {
     r = decidePhaseAlert(r.state, signs, NOW + 5 * MIN);
     expect(r.message?.title).toMatch(/2단계 긴장 20% · 실제 징조가 나타남/);
     expect(r.message?.body).toMatch(/9개 중 3개/);
-    st = r.state;
+    // 12/17: 물어보기만 했다 — '손님에게 알렸다'(sub)는 보낸 뒤에야 켜진다
+    expect(r.state.sub).toBeFalsy();
+    expect(r.effect).toEqual({ kind: "sub", on: true });
+    expect(decidePhaseAlert(r.state, signs, NOW + 10 * MIN).message).toBeUndefined(); // 기다리는 동안(12시간) 다시 묻지 않는다
+    expect(decidePhaseAlert(decidePhaseAlert(r.state, signs, NOW + 10 * MIN).state, signs, NOW + 15 * MIN).message).toBeUndefined();
+    // 보내지 않기로 했으면: 징조가 사라져도 '가라앉았어요'를 묻지 않는다 (손님은 나타난 줄도 모른다)
+    let no = decidePhaseAlert(r.state, calm, NOW + 20 * MIN).state;
+    expect(decidePhaseAlert(no, calm, NOW + 7 * H).message).toBeUndefined();
+    no = decidePhaseAlert(no, calm, NOW + 7 * H).state;
+    expect(decidePhaseAlert(no, calm, NOW + 14 * H).message).toBeUndefined();
+    // 운영자가 보냈다
+    st = applyEffect(r.state, r.effect, NOW + 6 * MIN);
+    expect(st).toMatchObject({ sub: true, subAt: NOW + 6 * MIN, sent: { "2026-11-03": 1 } });
     expect(decidePhaseAlert(st, signs, NOW + 10 * MIN).message).toBeUndefined(); // 이미 알렸다
     // 잠깐 꺼졌다 다시 켜지면(6시간 안) 같은 상황이 이어지는 것 — 다시 알리지도, '가라앉았다'고 하지도 않는다
     st = decidePhaseAlert(st, calm, NOW + 15 * MIN).state;
@@ -103,6 +155,8 @@ describe("단계 알림 판단", () => {
     const clear = decidePhaseAlert(st, calm, NOW + 8 * H + MIN);
     expect(clear.message).toMatchObject({ title: "2단계 긴장 20% · 실제 징조가 가라앉았어요", priority: 2, direction: "down", note: true });
     expect(clear.state.sub).toBe(false);
+    expect(clear.effect).toEqual({ kind: "sub", on: false });
+    expect(applyEffect(clear.state, clear.effect, NOW + 8 * H + 2 * MIN).sent?.["2026-11-03"]).toBe(1); // 마무리는 하루 한도에 세지 않는다
     expect(decidePhaseAlert(clear.state, calm, NOW + 9 * H).message).toBeUndefined(); // 한 번만
     // 가라앉은 뒤 다시 나타나면(처음 알린 지 12시간 뒤) 새로 알린다
     const again = decidePhaseAlert(decidePhaseAlert(clear.state, moves, NOW + 13 * H).state, moves, NOW + 13 * H + 5 * MIN);
@@ -133,27 +187,41 @@ describe("5분 주기에서 보내기", () => {
   const bad = (async () => new Response("no", { status: 400 })) as unknown as typeof fetch; // 400 은 채널이 다시 시도하지 않아 빨리 끝난다
   const env = { BARK_KEY: "k" } as any;
 
-  it("올라간 단계가 확인되면 한 번 보내고 알림 기록에 남긴다", async () => {
+  it("올라간 단계가 확인되면 승인 요청을 한 번 만들고, 알림 기록에는 '요청'으로 남긴다 (손님에게 나간 것처럼 보이지 않게)", async () => {
     const store = new MemoryStore();
     await notifyPhaseChange(store, env, w(2), NOW, ok);
     await notifyPhaseChange(store, env, w(3), NOW + 5 * MIN, ok);
     const r = await notifyPhaseChange(store, env, w(3), NOW + 10 * MIN, ok);
     expect(r.ok).toBe(true);
-    expect(r.sent?.direction).toBe("up");
-    expect((await store.getAlerts(0)).map((a) => a.title)).toEqual(["3단계 위기 (약 15%) 나빠짐 · 2단계 긴장에서"]);
-    // 같은 단계가 이어지면 더 보내지 않는다
-    expect((await notifyPhaseChange(store, env, w(3), NOW + 15 * MIN, ok)).sent).toBeUndefined();
+    expect(r.requested?.direction).toBe("up");
+    expect(r.state.phase).toBe(2); // 손님이 아는 단계는 그대로
+    expect(r.approval).toMatchObject({ status: "pending", effect: { kind: "phase", phase: 3, from: 2 } });
+    expect(r.state.asked?.id).toBe(r.approval!.id);
+    expect((await store.getAlerts(0)).map((a) => a.title)).toEqual(["승인 요청(손님에게 아직 안 감): 3단계 위기 (약 15%) 나빠짐 · 2단계 긴장에서"]);
+    // 같은 단계가 이어지면 더 묻지 않는다
+    expect((await notifyPhaseChange(store, env, w(3), NOW + 15 * MIN, ok)).requested).toBeUndefined();
+    expect(await loadApprovals(store)).toHaveLength(1);
   });
 
-  it("판정 규칙이 바뀐 직후에는 단계가 달라져도 알리지 않고 새 단계를 기억만 한다 (11/12 규칙 3.0)", async () => {
+  it("판정 규칙이 바뀌어도 손님이 아는 단계를 말없이 바꾸지 않는다 — 평소처럼 확인을 거쳐 묻고, 요청에 '규칙이 바뀜'을 운영자에게만 적는다 (12/17)", async () => {
+    // 전에는 규칙이 바뀐 직후의 새 단계를 그대로 받아 적었다 — 손님은 2단계로 알고 있는데 기억만 1단계가 됐다
     const store = new MemoryStore();
-    let sent = 0;
-    const count = (async () => { sent++; return new Response("ok"); }) as unknown as typeof fetch;
-    await store.setKv(PHASE_STATE_KEY, JSON.stringify({ phase: 2, at: NOW, pending: { phase: 1, since: NOW, seen: 5 } })); // 이전 규칙이 남긴 기억 (rule 없음)
-    const r = await notifyPhaseChange(store, env, w(1), NOW + 5 * MIN, count);
-    expect(r.sent).toBeUndefined();
-    expect(sent).toBe(0);
-    expect(JSON.parse((await store.getKv(PHASE_STATE_KEY))!)).toMatchObject({ phase: 1, rule: RUBRIC_VERSION });
+    const calls: any[] = [];
+    const f = (async (_u: string, init: any) => { calls.push(JSON.parse(init.body)); return new Response("{}", { status: 200 }); }) as unknown as typeof fetch;
+    await store.setKv(PHASE_STATE_KEY, JSON.stringify({ phase: 2, at: NOW, rule: RUBRIC_VERSION - 1, pending: { phase: 1, since: NOW, seen: 5 } })); // 이전 규칙이 남긴 기억
+    const r0 = await notifyPhaseChange(store, env, w(1), NOW + 5 * MIN, f);
+    expect(r0.requested).toBeUndefined(); // 내려감은 6시간을 채워야 묻는다 — 규칙이 바뀌었다고 건너뛰지 않는다
+    expect(calls).toHaveLength(0);
+    expect(JSON.parse((await store.getKv(PHASE_STATE_KEY))!)).toMatchObject({ phase: 2, rule: RUBRIC_VERSION });
+    // 규칙이 바뀐 바로 그 바퀴에 요청이 생기면 운영자에게만 까닭을 적는다
+    const store2 = new MemoryStore();
+    await store2.setKv(PHASE_STATE_KEY, JSON.stringify({ phase: 2, at: NOW, rule: RUBRIC_VERSION - 1, pending: { phase: 3, since: NOW, seen: 1 } }));
+    const r = await notifyPhaseChange(store2, env, w(3), NOW + 5 * MIN, f);
+    expect(r.requested?.direction).toBe("up");
+    expect(calls).toHaveLength(1);
+    expect(calls[0].body).toMatch(/판정 규칙이 방금 바뀌었어요/);
+    expect(r.approval!.body).not.toMatch(/판정 규칙/); // 손님에게 갈 문구에는 들어가지 않는다
+    expect(JSON.parse((await store2.getKv(PHASE_STATE_KEY))!)).toMatchObject({ phase: 2, rule: RUBRIC_VERSION, asked: { phase: 3 } });
   });
   it("주간 요약은 꺼져 있어서 월요일 오전 9시가 지나도 손님에게 아무것도 가지 않는다 (11/12)", async () => {
     const mon9 = Date.parse("2026-11-16T00:05:00Z");
@@ -162,18 +230,32 @@ describe("5분 주기에서 보내기", () => {
     const count = (async () => { sent++; return new Response("ok"); }) as unknown as typeof fetch;
     await store.setKv(PHASE_STATE_KEY, JSON.stringify({ phase: 2, at: NOW, rule: RUBRIC_VERSION }));
     const r = await notifyPhaseChange(store, env, w(2), mon9, count);
-    expect(r.sent).toBeUndefined();
+    expect(r.requested).toBeUndefined();
     expect(sent).toBe(0);
   });
-  it("못 보냈으면 다음 주기에 다시 (세 번 실패하면 넘어간다)", async () => {
+  it("운영자에게 승인 요청 알림을 못 보냈어도 요청은 남고, 다음 주기에 다시 알린다 (요청을 새로 만들지는 않는다)", async () => {
+    // 전에는 세 번 실패하면 '보낸 셈' 치고 단계를 바꿔 기억했다 — 아무에게도 안 갔는데 3단계가 됐다
     const store = new MemoryStore();
     await store.setKv(PHASE_STATE_KEY, JSON.stringify({ phase: 2, at: NOW, rule: RUBRIC_VERSION, pending: { phase: 3, since: NOW, seen: 1 } }));
     const f1 = await notifyPhaseChange(store, env, w(3), NOW + 5 * MIN, bad);
     expect(f1.ok).toBe(false);
     expect(f1.state.phase).toBe(2);
+    let list = await loadApprovals(store);
+    expect(list).toHaveLength(1);
+    expect(list[0].status).toBe("pending");
+    expect(list[0].notifiedAt).toBeUndefined();
     await notifyPhaseChange(store, env, w(3), NOW + 10 * MIN, bad);
-    const f3 = await notifyPhaseChange(store, env, w(3), NOW + 15 * MIN, bad);
-    expect(f3.state.phase).toBe(3);
+    await notifyPhaseChange(store, env, w(3), NOW + 15 * MIN, bad);
+    expect((await loadApprovals(store))[0].notifiedAt).toBeUndefined();
+    const titles: string[] = [];
+    const good = (async (_u: string, init: any) => { titles.push(JSON.parse(init.body).title); return new Response("{}", { status: 200 }); }) as unknown as typeof fetch;
+    const f4 = await notifyPhaseChange(store, env, w(3), NOW + 20 * MIN, good);
+    expect(f4.state.phase).toBe(2);
+    list = await loadApprovals(store);
+    expect(list).toHaveLength(1);
+    expect(list[0].notifiedAt).toBe(NOW + 20 * MIN);
+    expect(titles).toHaveLength(1);
+    expect(titles[0]).toMatch(/^👤 나에게만 · 🔔 승인 요청 · 손님 알림: 3단계 위기/);
   });
 });
 
@@ -239,14 +321,16 @@ describe("알림 본문은 셋 다 같은 모양: 상황(어제 대비) · 무�
     const [ap] = await loadApprovals(store);
     expect(ap.status).toBe("pending");
     // 운영자가 [손님에게 보내기] → 그때 손님에게 가고 리포트가 보인다
-    expect((await decideApproval(store, env2, ap.id, true, NOW + 20 * MIN, f)).ok).toBe(true);
+    expect((await decideApproval(store, env2, ap.id, true, NOW + 20 * MIN, f, "app")).ok).toBe(true);
     expect(calls).toHaveLength(2);
     // 11/5: 고객은 알림이 올 때만 리포트를 본다 — 본문 마지막 줄과 누르면 열리는 주소가 둘 다 그 리포트
     expect(calls[1].body).toMatch(/\n리포트 : https:\/\/kew\.example\/me\?r=r_[0-9a-z]+_[0-9a-f]{8}$/);
     expect(calls[1].url).toBe(calls[1].body.split("리포트 : ")[1]);
     expect(visibleReports(await loadReports(store), 0)).toHaveLength(1);
-    expect((await decideApproval(store, env2, ap.id, true, NOW + 21 * MIN, f)).ok).toBe(false); // 두 번 보내지 않는다
+    expect((await decideApproval(store, env2, ap.id, true, NOW + 21 * MIN, f, "app")).ok).toBe(false); // 두 번 보내지 않는다
     expect(calls).toHaveLength(2);
+    // 보낸 뒤에야 손님이 아는 단계가 바뀐다
+    expect(JSON.parse((await store.getKv(PHASE_STATE_KEY))!)).toMatchObject({ phase: 3, lastSentAt: NOW + 20 * MIN, sent: { "2026-11-03": 1 } });
   });
   it("승인 전에 '지금 상태로 다시 만들기' — 숨긴 리포트를 다시 얼리고 단계 알림 문구를 지금 숫자로 (12/1)", async () => {
     const store = new MemoryStore();
@@ -279,14 +363,19 @@ describe("알림 본문은 셋 다 같은 모양: 상황(어제 대비) · 무�
     const { loadApprovals, decideApproval } = await import("../src/core/phasealert.js");
     const { loadReports, visibleReports } = await import("../src/core/reports.js");
     const [ap] = await loadApprovals(store);
-    expect((await decideApproval(store, env2, ap.id, false, NOW + 20 * MIN, f)).approval?.status).toBe("rejected");
+    expect((await decideApproval(store, env2, ap.id, false, NOW + 20 * MIN, f, "app")).approval?.status).toBe("rejected");
     expect(calls).toHaveLength(1);
     expect(visibleReports(await loadReports(store), 0)).toHaveLength(0);
+    // 보내지 않았으니 손님이 아는 단계·하루 횟수는 그대로다 (12/17: 전에는 요청만으로 3단계가 됐다)
+    const kept = JSON.parse((await store.getKv(PHASE_STATE_KEY))!);
+    expect(kept.phase).toBe(2);
+    expect(kept.sent?.["2026-11-03"] ?? 0).toBe(0);
+    expect(kept.lastSentAt).toBeUndefined();
     // 다시 승인 대기로 되돌릴 수 있다 (12/1) — 보낸 것은 되돌리지 않는다
     const { reopenApproval } = await import("../src/core/phasealert.js");
-    expect((await reopenApproval(store, ap.id)).approval?.status).toBe("pending");
-    expect((await decideApproval(store, env2, ap.id, true, NOW + 30 * MIN, f)).ok).toBe(true);
-    expect((await reopenApproval(store, ap.id)).ok).toBe(false);
+    expect((await reopenApproval(store, ap.id, NOW + 25 * MIN)).approval?.status).toBe("pending");
+    expect((await decideApproval(store, env2, ap.id, true, NOW + 30 * MIN, f, "app")).ok).toBe(true);
+    expect((await reopenApproval(store, ap.id, NOW + 31 * MIN)).ok).toBe(false);
   });
 });
 
@@ -360,14 +449,22 @@ describe("손님 알림 ③ 큰 사건 · ④ 눈에 띄는 상승과 마무리 
     r = decideRise(r.state, up, px(17), NOW + 31 * MIN);
     expect(r.message?.title).toBe("2단계 긴장 23% · 오늘 아침 17%에서 올랐어요");
     expect(r.message?.body).toMatch(/'i_leader_threat 항목' 항목이 새로 켜졌어요\. 단계는 그대로 2단계예요\.[\s\S]*가라앉으면 다시 알려 드려요/);
-    expect(r.state.rise).toEqual({ base: 17, at: NOW + 31 * MIN });
+    // 12/17: 물어보기만 했다 — '손님에게 알렸다'(rise)는 보낸 뒤에야 적힌다. 기다리는 동안(12시간)은 다시 묻지 않는다
+    expect(r.state.rise).toBeUndefined();
+    expect(r.effect).toEqual({ kind: "rise", on: true, base: 17 });
+    expect(decideRise(r.state, up, px(17), NOW + 40 * MIN).message).toBeUndefined();
+    // 보내지 않기로 했으면 숫자가 내려와도 '돌아왔어요'를 묻지 않는다
+    expect(decideRise(decideRise(r.state, { ...w(2), proximity: px(18) }, px(17), NOW + 2 * H).state, { ...w(2), proximity: px(18) }, px(17), NOW + 9 * H).message).toBeUndefined();
+    const told = applyEffect(r.state, r.effect, NOW + 31 * MIN);
+    expect(told.rise).toEqual({ base: 17, at: NOW + 31 * MIN });
     // 다음 날 아침 판정이 23%가 돼도(기준이 바뀌어도) 다시 알리지 않고, 기억해 둔 기준으로 가라앉음을 본다
-    expect(decideRise(r.state, up, px(23, ["i_leader_threat"]), NOW + 20 * H).message).toBeUndefined();
-    let c = decideRise(r.state, { ...w(2), proximity: px(18) }, px(23), NOW + 21 * H);
+    expect(decideRise(told, up, px(23, ["i_leader_threat"]), NOW + 20 * H).message).toBeUndefined();
+    let c = decideRise(told, { ...w(2), proximity: px(18) }, px(23), NOW + 21 * H);
     expect(c.message).toBeUndefined();
     c = decideRise(c.state, { ...w(2), proximity: px(18) }, px(23), NOW + 27 * H + MIN);
     expect(c.message).toMatchObject({ title: "2단계 긴장 18% · 평소 수준으로 돌아왔어요", priority: 2, note: true });
     expect(c.state.rise).toBeUndefined();
+    expect(c.effect).toEqual({ kind: "rise", on: false, base: 17, since: NOW + 31 * MIN });
   });
   it("④ 방금 다른 알림이 갔으면 겹쳐 보내지 않고(마무리만 따로 가는 일도 없다), 일주일 지나도 안 내려오면 기억을 지운다", async () => {
     const { decideRise, RISE_FORGET_MS } = await import("../src/core/phasealert.js");
@@ -387,21 +484,40 @@ describe("손님 알림 ③ 큰 사건 · ④ 눈에 띄는 상승과 마무리 
     expect(d.message?.title).toMatch(/발사.* · 단계는 그대로 2단계$/);
     expect(d.message?.body).toMatch(/전쟁 위험 단계는 그대로 2단계 긴장예요|전쟁 위험 단계는 그대로 2단계/);
     expect(d.message).toMatchObject({ priority: 3, note: true });
-    expect(decideEvent(d.state, cur, rep([ev("e2")]), NOW + H).message).toBeUndefined(); // 하루 한 번
-    expect(decideEvent(d.state, cur, rep([ev("e2")]), NOW + 24 * H).message).toBeDefined(); // 다음 날
+    // 하루 한 번: 승인을 기다리는 사건 알림이 있거나 오늘 이미 손님에게 보냈으면 다시 묻지 않는다
+    expect(decideEvent(d.state, cur, rep([ev("e2")]), NOW + H, { openEvents: 1 }).message).toBeUndefined();
+    const told = applyEffect(d.state, d.effect, NOW + 10 * MIN);
+    expect(told).toMatchObject({ evSent: 1, lastSentAt: NOW + 10 * MIN });
+    expect(decideEvent(told, cur, rep([ev("e2")]), NOW + H).message).toBeUndefined();
+    expect(decideEvent(told, cur, rep([ev("e2")]), NOW + 24 * H).message).toBeDefined(); // 다음 날
+    // 12/17: 잘못 잡힌 사건을 [보내지 않기]로 닫은 날에도 다른 진짜 사건은 다시 묻는다. 같은 사건은 두 번 묻지 않는다
+    expect(decideEvent(d.state, cur, rep([ev("e2")]), NOW + H).message).toBeDefined();
+    expect(decideEvent(d.state, cur, rep([ev("e1")]), NOW + H).message).toBeUndefined();
     expect(decideEvent(base, cur, rep([ev("e1")], false), NOW).message).toBeUndefined(); // 운영자 알림이 안 나간 사건
     expect(decideEvent(base, cur, rep([ev("e1", { drill: true })]), NOW).message).toBeUndefined(); // 훈련
     expect(decideEvent(base, cur, rep([ev("e1", { status: "UNVERIFIED", basis: "media" })]), NOW).message).toBeUndefined(); // 미확인 보도
     // 단계가 막 오르는 중이면 '그대로'라고 하지 않는다
     expect(decideEvent({ ...base, pending: { phase: 3, since: NOW, seen: 1 } }, cur, rep([ev("e1")]), NOW).message?.title).toMatch(/단계 확인 중$/);
+    expect(decideEvent({ ...base, asked: { phase: 3, at: NOW, id: "ap_x" } }, cur, rep([ev("e1")]), NOW).message?.title).toMatch(/단계 확인 중$/); // 더 높은 단계로 승인을 기다리는 중
   });
   it("코드: 손님에게 가는 길은 여전히 phasealert.ts 뿐이고, 5분 주기가 사건 알림을 부른다. 단계가 바뀌어도 상승·사건 기억을 잃지 않는다", async () => {
     const { readFileSync } = await import("node:fs");
-    expect(readFileSync(new URL("../src/worker/index.ts", import.meta.url), "utf8")).toMatch(/notifyCustomerEvent\(store, env, st\.warRisk\.live, report, report\.at/);
+    expect(readFileSync(new URL("../src/worker/index.ts", import.meta.url), "utf8")).toMatch(/notifyCustomerEvent\(store, env, st\.warRisk\.live, merged, report\.at/);
+    // 손님에게 가는 발송(audience: "all")은 소스 전체에 딱 한 줄, decideApproval 안에만 있다 (12/17: 테스트 알림·정정이 승인 없이 나가던 길을 없앴다)
+    const { readdirSync } = await import("node:fs");
+    const files = (dir: URL): URL[] => readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? files(new URL(d.name + "/", dir)) : d.name.endsWith(".ts") ? [new URL(d.name, dir)] : []));
+    const hits = files(new URL("../src/", import.meta.url)).flatMap((u) => readFileSync(u, "utf8").split("\n").map((line, i) => ({ file: u.pathname.split("/src/")[1], i, line })).filter((x) => /audience:\s*["']all["']/.test(x.line) && !/^\s*(\/\/|\*|\/\*)/.test(x.line)));
+    expect(hits.map((h) => h.file)).toEqual(["core/phasealert.ts"]);
+    const src = readFileSync(new URL("../src/core/phasealert.ts", import.meta.url), "utf8");
+    const from = src.indexOf("export async function decideApproval("), to = src.indexOf("export async function refreshApproval(");
+    const at = src.indexOf(hits[0].line);
+    expect(at).toBeGreaterThan(from);
+    expect(at).toBeLessThan(to);
     let st: PhaseNotifyState = { phase: 2, at: NOW, rise: { base: 17, at: NOW }, evDay: "2026-11-03", evIds: ["e1"] };
     st = decidePhaseAlert(st, w(3), NOW).state;
-    st = decidePhaseAlert(st, w(3), NOW + 5 * MIN).state;
-    expect(st).toMatchObject({ phase: 3, rise: { base: 17 }, evDay: "2026-11-03", evIds: ["e1"] });
+    const d = decidePhaseAlert(st, w(3), NOW + 5 * MIN);
+    expect(d.state).toMatchObject({ phase: 2, rise: { base: 17 }, evDay: "2026-11-03", evIds: ["e1"] });
+    expect(applyEffect(d.state, d.effect, NOW + 6 * MIN)).toMatchObject({ phase: 3, rise: { base: 17 }, evDay: "2026-11-03", evIds: ["e1"] });
   });
 });
 
@@ -416,15 +532,17 @@ describe("③ 큰 사건 알림이 실제로 나가는 길 (11/17)", () => {
     const full = { warRisk: { phase: 2 } };
     const cur = { ...w(2), domains: [], restraints: [], war30d: { low: 0, high: 0, point: 0.5 } } as unknown as WarRisk;
     const r1 = await notifyCustomerEvent(store, { DASHBOARD_URL: "https://kew.example" } as any, cur, rep, NOW, (async () => new Response("")) as any, full);
-    expect(r1.sent?.title).toMatch(/단계는 그대로 2단계$/);
+    expect(r1.requested?.title).toMatch(/단계는 그대로 2단계$/);
+    expect(r1.approval).toMatchObject({ status: "pending", eventId: "cust:e1", effect: { kind: "event", eventId: "e1" } });
     const reports = await loadReports(store);
     expect(reports).toHaveLength(1);
-    expect(reports[0]).toMatchObject({ kind: "change", headline: r1.sent!.title, phase: 2, from: 2 });
+    expect(reports[0]).toMatchObject({ kind: "change", headline: r1.requested!.title, phase: 2, from: 2, held: true }); // 승인 전에는 손님에게 보이지 않는다
     const st = JSON.parse((await store.getKv(PHASE_STATE_KEY))!);
     expect(st).toMatchObject({ evIds: ["e1"], rule: RUBRIC_VERSION, phase: 2 });
-    expect((await notifyCustomerEvent(store, { DASHBOARD_URL: "https://kew.example" } as any, cur, rep, NOW + 5 * MIN, (async () => new Response("")) as any, full)).sent).toBeUndefined();
+    expect(st.lastSentAt).toBeUndefined();
+    expect((await notifyCustomerEvent(store, { DASHBOARD_URL: "https://kew.example" } as any, cur, rep, NOW + 5 * MIN, (async () => new Response("")) as any, full)).requested).toBeUndefined();
     await store.setKv(PHASE_STATE_KEY, JSON.stringify({ phase: 3, at: NOW, rule: RUBRIC_VERSION, lastSentAt: NOW + 24 * H - MIN }));
-    expect((await notifyCustomerEvent(store, {} as any, cur, { events: [{ ...e, id: "e2" }], alerts: [{ eventId: "e2", kind: "new", sent: true }] }, NOW + 24 * H, (async () => new Response("")) as any)).sent).toBeUndefined();
+    expect((await notifyCustomerEvent(store, {} as any, cur, { events: [{ ...e, id: "e2" }], alerts: [{ eventId: "e2", kind: "new", sent: true }] }, NOW + 24 * H, (async () => new Response("")) as any)).requested).toBeUndefined();
   });
 });
 

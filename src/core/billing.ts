@@ -80,10 +80,26 @@ export async function loadOrders(store: Pick<Store, "getKv">): Promise<Order[]> 
   return raw ? (JSON.parse(raw) as Order[]) : [];
 }
 
+/** 결제창만 열고 닫은 주문을 남겨 두는 최대 수 · 결제 링크까지 받은 주문을 남겨 두는 기간과 최대 수 */
+export const FRESH_UNPAID_MAX = 300;
+export const REQUESTED_KEEP_MS = 30 * 86400_000;
+export const REQUESTED_MAX = 2000;
+
+/**
+ * 저장할 주문 고르기 (12/17 점검). 결제·환불·취소된 주문은 절대 버리지 않는다 — 전에는 '최근 5,000건'만 남겨, 로그인 없이 만들 수 있는
+ * 미결제 주문 5,000건이면 결제한 손님 주문이 전부 밀려났다(코드·기기·환불에 필요한 번호까지).
+ * 미결제 주문만 줄인다: 결제창만 열고 닫은 것은 하루·최근 300건, 페이앱이 결제 링크를 보낸 것(번호 있음)은 30일 — 다음 날 그 링크로 결제해도 코드가 나오게.
+ */
+export function ordersToKeep(orders: Order[], now: number): Order[] {
+  const requested = orders.filter((o) => o.status === "created" && o.mulNo && now - o.createdAt < REQUESTED_KEEP_MS).slice(-REQUESTED_MAX);
+  const fresh = orders.filter((o) => o.status === "created" && !o.mulNo && now - o.createdAt < 24 * 3600_000).slice(-FRESH_UNPAID_MAX);
+  const keep = new Set<Order>([...requested, ...fresh]);
+  return orders.filter((o) => o.status !== "created" || keep.has(o)); // 순서는 만든 순서 그대로
+}
+
 async function saveOrders(store: Pick<Store, "setKv">, orders: Order[], now: number) {
-  // 하루 넘은 미결제 주문은 버린다 (결제창만 열고 닫은 것). 시계는 호출한 쪽의 now 하나만 쓴다
-  const keep = orders.filter((o) => o.status !== "created" || now - o.createdAt < 24 * 3600_000);
-  await store.setKv(ORDERS_KEY, JSON.stringify(keep.slice(-5000)));
+  // 시계는 호출한 쪽의 now 하나만 쓴다
+  await store.setKv(ORDERS_KEY, JSON.stringify(ordersToKeep(orders, now)));
 }
 
 // ── 어디서 들어와 어디까지 갔나 (11/18 사용자: 가입 흐름을 더 고치기 전에 숫자부터 보자) ──

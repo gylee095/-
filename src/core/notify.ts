@@ -46,13 +46,17 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * Cloudflare 의 발신 IP 는 요청마다 바뀔 수 있어, ntfy.sh 처럼 IP 단위로 제한하는 서버에는 재시도 자체가 효과가 있다.
  */
 export async function postWithRetry(fetchImpl: typeof fetch, url: string, init: RequestInit, attempts = 4): Promise<Response> {
-  let res = await fetchImpl(url, init);
+  // 시도마다 시간 제한 (12/17 점검): 받기만 하고 답하지 않는 채널 하나가 호출 전체를 붙잡으면, 알림은 나갔는데 '보냈다'는 기록 전에 죽어 같은 알림이 주기마다 다시 나간다
+  const once = () => fetchImpl(url, init.signal ? init : { ...init, signal: AbortSignal.timeout(PUSH_TIMEOUT_MS) });
+  let res = await once();
   for (let i = 1; i < attempts && (res.status === 429 || res.status >= 500); i++) {
     await sleep(600 * i + Math.random() * 400);
-    res = await fetchImpl(url, init);
+    res = await once();
   }
   return res;
 }
+/** 푸시 채널 한 번의 응답을 기다리는 최대 시간 */
+export const PUSH_TIMEOUT_MS = 8000;
 
 /**
  * 익명 ntfy.sh 는 Cloudflare 공유 IP 에서 계속 429 로 막힌다(2026-10-30·31 실측 — 10번 중 10번).
@@ -73,6 +77,9 @@ export function markOwnerOnly(msg: PushMessage): PushMessage {
 }
 
 export async function sendPush(env: PushEnv, msg: PushMessage, fetchImpl: typeof fetch = fetch, store?: Pick<Store, "getKv" | "setKv">): Promise<PushResult[]> {
+  // 시험 서버는 어떤 알림도 내보내지 않는다 (12/17 점검): 시험 서버는 본 서버 데이터베이스를 읽으므로 진짜 손님 구독 목록·승인 대기 목록이 그대로 보인다.
+  // 쓰기는 버려지지만 푸시는 '쓰기'가 아니라 바깥으로 나가는 요청이라, 여기서 막지 않으면 시험 서버의 [손님에게 보내기]가 진짜 손님에게 가고 기록도 남지 않는다.
+  if (env.STAGING) return [{ channel: "staging", ok: false, error: "시험 서버는 알림을 보내지 않아요" }];
   const tasks: Promise<PushResult>[] = [];
   msg = markOwnerOnly(msg);
   // 운영자 알림은 실시간 대시보드가 아니라 '보낸 그 순간의 화면'으로 연결한다 (11/6) — 고객 단계 알림(all)은 리포트로 이미 그렇다
@@ -91,7 +98,7 @@ export async function sendPush(env: PushEnv, msg: PushMessage, fetchImpl: typeof
       (async () => {
         try {
           const aud: Audience = msg.audience ?? "owner";
-          const r = await broadcastWebPush(store, env.DASHBOARD_URL ?? "https://korea-early-warning.gylee-30d.workers.dev", { title: msg.title, body: msg.body, url: msg.url, tag: "kew" }, fetchImpl, aud === "all" ? (s) => s.who === "owner" || s.who === "paid" : (s) => s.who === "owner");
+          const r = await broadcastWebPush(store, env.DASHBOARD_URL ?? "https://korea-early-warning.gylee-30d.workers.dev", { title: msg.title, body: msg.body, url: msg.url, tag: msg.tag ?? "kew" }, fetchImpl, aud === "all" ? (s) => s.who === "owner" || s.who === "paid" : (s) => s.who === "owner");
           if (!r.total) return { channel: "webpush", ok: false, error: "구독자 없음", skipped: true } as PushResult;
           return { channel: "webpush", ok: r.sent > 0, error: r.sent ? undefined : `${r.failed}건 실패` };
         } catch (e) {

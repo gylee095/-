@@ -38,7 +38,7 @@ if (cmd === "scan") {
   console.log(JSON.stringify(await buildState(store, Date.now() - Number(opt("hours") ?? 24) * 3600_000), null, 2));
 } else if (cmd === "preview") {
   const st = await buildState(store, Date.now() - Number(opt("hours") ?? 72) * 3600_000);
-  const html = DASHBOARD_HTML.replace("<script>", `<script>window.__KEW_STATE__=${JSON.stringify(st).replace(/</g, "\\u003c")};</script><script>`);
+  const html = DASHBOARD_HTML.replace("<script>", () => `<script>window.__KEW_STATE__=${JSON.stringify(st).replace(/</g, "\\u003c")};</script><script>`);
   await mkdir("data", { recursive: true });
   await writeFile("data/preview.html", html);
   console.log("data/preview.html 생성");

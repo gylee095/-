@@ -117,6 +117,7 @@ export async function sendWebPush(keys: VapidKeys, sub: PushSubscriptionJson, pa
         Urgency: "high",
       },
       body: body as BufferSource,
+      signal: AbortSignal.timeout(10_000), // 답 없는 푸시 서버 하나가 전체 발송을 붙잡지 않게 (12/17 점검)
     });
     if (res.ok) return { ok: true, status: res.status };
     const text = await res.text().catch(() => "");

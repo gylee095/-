@@ -70,7 +70,8 @@ export function publicRedirect(req: Request, url: URL, publicUrl?: string): Resp
 
 /**
  * 시험 서버 표시 (2026-11-06): 화면 맨 위에 빨간 띠, 검색 제외, 홈 화면 앱 이름에 '(시험)' — 본 서버와 헷갈리지 않게.
- * 시험 서버는 데이터베이스가 따로라 손님 구독·결제가 없고, 운영자 알림·결제·Claude 루틴 비밀값도 넣지 않는다(deploy.yml).
+ * 시험 서버는 본 서버 데이터베이스를 읽기만 한다(11/6) — 진짜 손님 구독·결제·승인 대기 목록이 그대로 보인다. 그래서 보내기·저장 요청은 받지 않고
+ * (stagingBlocks), 알림도 내보내지 않는다(notify.ts sendPush). 운영자 알림·결제·Claude 루틴 비밀값도 넣지 않는다(deploy.yml).
  */
 export async function markStaging(res: Response, url: URL): Promise<Response> {
   const type = res.headers.get("content-type") ?? "";
@@ -84,6 +85,16 @@ export async function markStaging(res: Response, url: URL): Promise<Response> {
   const ribbon = '<div style="position:fixed;left:0;right:0;top:0;z-index:2147483647;background:#ffd400;color:#000;font:700 12px/1 -apple-system,sans-serif;text-align:center;padding:4px 0;pointer-events:none;letter-spacing:.04em">STAGING · 시험 서버 — 손님에게 보이지 않아요</div>';
   const html = (await res.text()).replace(/<\/body>/i, `${ribbon}</body>`);
   return new Response(html, { status: res.status, headers });
+}
+
+/**
+ * 시험 서버는 읽기 요청만 받는다 (12/17 점검): 승인·환불·알림 켜기·테스트 알림 같은 '하는' 요청은 403.
+ * 시험 서버에서 [손님에게 보내기]를 누르면 진짜 손님에게 알림이 가고(구독 목록이 본 서버 것) 기록은 버려져, 본 서버에서 다시 눌러 두 번 가는 길이 있었다.
+ * 분석관 연결(/mcp)만 예외 — 도구의 쓰기는 읽기 전용 저장소가 버리고, 알림은 sendPush 가 막는다.
+ */
+export function stagingBlocks(method: string, pathname: string): boolean {
+  if (method === "GET" || method === "HEAD" || method === "OPTIONS") return false;
+  return !pathname.startsWith("/mcp/");
 }
 
 /**
@@ -196,18 +207,20 @@ export default {
         }
       }
       const usage = await finishUsage(store, env, ctrl.scheduledTime);
-      // 5분마다: 자동 판정을 기록하고(영구 보관), 특이한 날이면 Claude Code 심층 분석을 깨운다 (저장소 한도에 여유가 있을 때만)
+      // 5분마다: 자동 판정을 기록하고(영구 보관), 특이한 날이면 Claude Code 심층 분석을 깨운다.
+      // 저장소 한도가 빠듯하면(읽기 80% 초과) 부가 기록·심층 분석·홍보만 쉰다 — 단계 판정·손님 알림 판단·오늘의 판정은 멈추지 않는다
+      // (12/17 점검: 전에는 이 블록 전체를 건너뛰어, 뉴스가 쏟아지는 날일수록 손님 알림 판단이 먼저 조용히 멈췄다)
       const tight = !!usage && usage.read > D1_FREE_LIMITS.read * 0.8;
-      if (ctrl.cron === "*/5 * * * *" && !tight) {
+      if (ctrl.cron === "*/5 * * * *") {
         try {
           const st = await buildState(store, report.at - 72 * 3600_000, env.DISABLED_SOURCES);
-          await recordMajorDays(store, st.events.map((e) => e.brief), report.at).catch(() => 0);
+          if (!tight) await recordMajorDays(store, st.events.map((e) => e.brief), report.at).catch(() => 0);
           await saveCurrent(store, st.warRisk, report.at).catch(() => {});
           await recordRisk(store, { ...st.warRisk, at: report.at }, { raw: st.tension.raw, pct: st.tension.pct }, st.forecast.p30).catch(async (e) => {
             await store.setKv("risk:last_error", JSON.stringify({ at: report.at, error: String((e as Error)?.message ?? e).slice(0, 300) })).catch(() => {});
           });
           // 규칙 3.0: 오늘의 전조 한 줄을 남긴다 (달라졌을 때만 쓴다) — 쌓인 기록이 '한반도 평소 빈도'를 고친다
-          if (st.warRisk.live.proximity) {
+          if (st.warRisk.live.proximity && !tight) {
             const { loadProx, recordProx } = await import("../core/proximity.js");
             await recordProx(store, st.warRisk.live.proximity, st.warRisk.live.phase, report.at, (await loadProx(store)).hist, st.normal.k).catch(() => false);
             // 긴 평소: 신호마다 하루 평균의 긴 기록을 쌓는다 (최근 4주 평소가 긴 긴장을 '평소'로 만들어 버리는 것을 보완)
@@ -236,7 +249,7 @@ export default {
           // 오늘의 판정 (11/6): 오전 8시에 한 번, 또는 확인된 단계가 바뀌면 바로 새로 정한다
           await updateOfficial(store, st.warRisk.live, report.at).catch(() => undefined);
           // 스레드 ① 앱 소개: 앱의 % 가 아침 판정보다 의미 있게 올라 30분 이어지면 그날 한 번 (threads.ts — 잡음 항목만 켜진 것은 제외)
-          if (env.THREADS_ACCESS_TOKEN) {
+          if (env.THREADS_ACCESS_TOKEN && !tight) {
             const th = await import("../core/threads.js");
             await th.maybePostThreadsRise(env, store, st.warRisk.live, report.at).catch(() => undefined);
           }
@@ -246,7 +259,7 @@ export default {
             const h = await ph.loadPayHealth(store, await loadOrders(store).catch(() => []), report.at).catch(() => undefined);
             if (h && (await ph.stuckAlertDue(store, h, report.at).catch(() => false))) await sendPush(env, ph.payProblemPush(`결제를 시작하고 끝나지 않은 주문 ${h.stuck24h}건`, h, env.DASHBOARD_URL), fetch, store).catch(() => []);
           }
-          if (env.CLAUDE_ROUTINE_URL && env.CLAUDE_ROUTINE_TOKEN)
+          if (env.CLAUDE_ROUTINE_URL && env.CLAUDE_ROUTINE_TOKEN && !tight)
             await maybeFireDeep(store, env, { warRisk: st.warRisk.live, briefs: st.events.map((e) => e.brief), patterns: st.patterns, now: report.at, dashboardUrl: (env.DASHBOARD_URL ? `${env.DASHBOARD_URL}/ops` : undefined), customerAlert });
         } catch (e) {
           await store.setKv("deep:last_error", JSON.stringify({ at: report.at, error: String((e as Error)?.message ?? e).slice(0, 300) })).catch(() => {});
@@ -268,6 +281,7 @@ export default {
     if (env.STAGING) {
       env.DB = readOnlyD1(env.DB);
       if (url.pathname === "/" || url.pathname === "/index.html") return Response.redirect(`${url.origin}/ops`, 302);
+      if (stagingBlocks(req.method, url.pathname)) return json({ error: "staging_readonly", message: "시험 서버는 보기만 돼요 — 보내기·저장은 본 서버에서만 합니다." }, 403);
     }
     const store = new D1Store(env.DB);
     try {
@@ -307,7 +321,7 @@ async function route(req: Request, url: URL, env: Env, store: D1Store): Promise<
     const rep = metaRaw ? undefined : (await loadReports(store)).find((x) => x.id === id);
     const meta = metaRaw ? (JSON.parse(metaRaw) as { at: number; title: string }) : rep ? { at: rep.at, title: rep.headline } : { at: Date.now(), title: "" };
     const inject = `<script>window.__KEW_REPORT__=${JSON.stringify({ id, at: meta.at, headline: meta.title, kind: "ops", phase: rep?.phase }).replace(/</g, "\\u003c")};Date.now=(function(t){return function(){return t}})(${meta.at});window.__KEW_STATE__=${JSON.stringify(full).replace(/</g, "\\u003c")};</script>`;
-    return new Response(DASHBOARD_HTML.replace("<head>", "<head>" + inject), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "private, no-store", "x-robots-tag": "noindex" } });
+    return new Response(DASHBOARD_HTML.replace("<head>", () => "<head>" + inject), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "private, no-store", "x-robots-tag": "noindex" } });
   }
   if (url.pathname.startsWith("/r/") && req.method === "GET") {
     const id = decodeURIComponent(url.pathname.slice(3));
@@ -318,12 +332,12 @@ async function route(req: Request, url: URL, env: Env, store: D1Store): Promise<
     const full = await loadFull(store, id);
     if (!full) return Response.redirect(`${url.origin}/me?r=${encodeURIComponent(id)}&summary=1`, 302); // 대시보드 전체를 저장하기 전에 만든 리포트
     const inject = `<script>window.__KEW_REPORT__=${JSON.stringify({ id: r.id, at: r.at, headline: r.headline, kind: r.kind, phase: r.phase }).replace(/</g, "\\u003c")};Date.now=(function(t){return function(){return t}})(${r.kind === "demo" ? Date.now() : r.at});window.__KEW_STATE__=${JSON.stringify(full).replace(/</g, "\\u003c")};</script>`;
-    return new Response(DASHBOARD_HTML.replace("<head>", "<head>" + inject).replace("</head>", `<style>${REPORT_THEME_CSS}</style><meta name="theme-color" content="#0a0b0b"></head>`), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "private, no-store", "x-robots-tag": "noindex" } });
+    return new Response(DASHBOARD_HTML.replace("<head>", () => "<head>" + inject).replace("</head>", () => `<style>${REPORT_THEME_CSS}</style><meta name="theme-color" content="#0a0b0b"></head>`), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "private, no-store", "x-robots-tag": "noindex" } });
   }
   if (url.pathname === "/api/me" && req.method === "GET") {
     // 알림함: 결제된 코드만. 결제 시점 리포트 + 결제 뒤 단계 변화 리포트 목록 (본문은 따로)
     const o = await paidOrderByCode(store, url.searchParams.get("code") ?? "");
-    if (!o) return json({ error: "맞지 않는 코드예요. 결제 뒤 받은 코드를 확인해 주세요." }, 404);
+    if (!o) return json({ error: "맞지 않는 코드예요. 결제 뒤 받은 코드를 확인해 주세요.", invalid: true }, 404);
     const list = visibleReports(await loadReports(store), o.paidAt ?? 0, o.startReportId, o.extraReportIds).map(summarize);
     // 초록 불(마지막 확인 시각)과 열람 횟수 (11/18): 숫자·단계는 내보내지 않는다. 누가 열었는지는 남기지 않고 날짜별 횟수만 센다
     const { INBOX_OPENS_KEY, aliveOf, bumpOpens } = await import("../core/inboxstats.js");
@@ -485,6 +499,15 @@ async function route(req: Request, url: URL, env: Env, store: D1Store): Promise<
     if (!body?.endpoint) return json({ error: "endpoint 필요" }, 400);
     return json({ ok: true, ...(await removeSub(store, body.endpoint)) });
   }
+  if (url.pathname === "/api/push/renew" && req.method === "POST") {
+    // 서비스 워커가 브라우저의 새 구독을 알려 온다 (pushsubscriptionchange). 옛 주소를 알아야 바꿀 수 있다 — 그것이 문지기다.
+    // 12/17 점검: 이 길이 운영자 로그인 문 뒤에 있어 손님 폰의 요청은 모두 401 이었다(11/24 에 넣은 장치가 한 번도 동작하지 않았다). 서비스 워커는 열쇠를 보내지 않는다
+    const body = (await req.json().catch(() => null)) as { old?: string; subscription?: PushSubscriptionJson } | null;
+    if (!body?.old || !body.subscription?.endpoint) return json({ error: "old·subscription 필요" }, 400);
+    const ok = await renewSub(store, body.old, body.subscription, Date.now());
+    if (ok) await renewOrderDevice(store, body.old, body.subscription.endpoint, Date.now());
+    return json({ ok });
+  }
 
   // 원격 MCP 커넥터: claude.ai 설정 → 커넥터 → 사용자 지정 커넥터 추가 에 이 URL 을 등록
   if (url.pathname.startsWith("/mcp/")) {
@@ -579,14 +602,6 @@ async function route(req: Request, url: URL, env: Env, store: D1Store): Promise<
       orders: orders.map((o) => ({ order: `…${o.orderId.slice(-4)}`, paid: kst(o.paidAt), own: !!o.own, devices: o.devices.map((e) => { const s = live.get(e); return { push: host(e), subscribed: !!s, who: s?.who ?? null, fails: s?.fails ?? 0, lastStatus: (s as { lastStatus?: number } | undefined)?.lastStatus ?? null }; }) })),
       subs: { total: subs.length, byWho: subs.reduce((m, s) => ({ ...m, [s.who ?? "?"]: ((m as Record<string, number>)[s.who ?? "?"] ?? 0) + 1 }), {} as Record<string, number>) },
     });
-  }
-  if (url.pathname === "/api/push/renew" && req.method === "POST") {
-    // 서비스 워커가 브라우저의 새 구독을 알려 온다 (pushsubscriptionchange). 옛 주소를 알아야 바꿀 수 있다
-    const body = (await req.json().catch(() => null)) as { old?: string; subscription?: PushSubscriptionJson } | null;
-    if (!body?.old || !body.subscription?.endpoint) return json({ error: "old·subscription 필요" }, 400);
-    const ok = await renewSub(store, body.old, body.subscription, Date.now());
-    if (ok) await renewOrderDevice(store, body.old, body.subscription.endpoint, Date.now());
-    return json({ ok });
   }
   if (url.pathname === "/api/push/subs" && req.method === "GET") {
     const subs = await loadSubs(store);
@@ -756,9 +771,10 @@ async function route(req: Request, url: URL, env: Env, store: D1Store): Promise<
     return json(await correctPhaseAlert(store, env, st.warRisk.live, Date.now(), { title: String(body.title ?? ""), body: String(body.body ?? ""), send: body.send === true }, fetch, freezeState(st as unknown as Record<string, unknown>)));
   }
   if (url.pathname === "/api/ops/test-alert" && req.method === "POST") {
-    // 손님용 알림 길 전체를 운영자가 직접 시험한다. 결제한 손님이 둘 이상이면 실제 손님에게도 가므로 막는다 (force 로만)
+    // 손님용 알림 길 전체를 운영자가 직접 시험한다. 실제 손님이 한 명이라도 있으면 그 손님에게도 가므로 막는다 (force 로만).
+    // paid 는 운영자 본인 결제를 뺀 수다(11/17) — 예전 '둘 이상'은 본인 결제를 세던 때의 기준이라 손님이 딱 한 명이면 그대로 나갔다 (12/17 점검)
     const sum = await billingSummary(store, Date.now());
-    if (sum.paid > 1 && url.searchParams.get("force") !== "1") return json({ error: `결제한 손님이 ${sum.paid}명이라 테스트 알림을 보내지 않았어요` }, 409);
+    if (sum.paid > 0 && url.searchParams.get("force") !== "1") return json({ error: `결제한 손님이 ${sum.paid}명이라 테스트 알림을 보내지 않았어요` }, 409);
     const st = await buildState(store, Date.now() - 168 * 3600_000, env.DISABLED_SOURCES);
     const { sendTestAlert } = await import("../core/phasealert.js");
     return json({ paid: sum.paid, ...(await sendTestAlert(store, env, st.warRisk.live, Date.now(), fetch, freezeState(st as unknown as Record<string, unknown>))) });

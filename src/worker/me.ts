@@ -167,7 +167,10 @@ async function render(){
   var r=await fetch("/api/me?code="+encodeURIComponent(CODE),{cache:"no-store"}).catch(function(){return null});
   if(!r){$("#app").innerHTML='<div class="state">인터넷 연결을 확인해 주세요.</div>';return}
   var me=await r.json().catch(function(){return {}});
-  if(!r.ok){try{localStorage.removeItem("kew_code")}catch(e){}CODE=null;return noCode(me.error)}
+  // 코드를 지우는 것은 서버가 '이 코드는 틀렸다'(404 + invalid)고 분명히 답했을 때만 (12/17 점검): 전에는 서버 오류·한도 초과(500·503)에도 지워, 결제한 손님 화면이 결제 화면으로 바뀌었다
+  if(!r.ok){
+    if(r.status===404&&me.invalid){try{localStorage.setItem("kew_code_prev",CODE);localStorage.removeItem("kew_code")}catch(e){}CODE=null;return noCode(me.error)}
+    $("#app").innerHTML='<div class="state"><b style="font-size:16px">잠시 뒤 다시 열어 주세요</b><p class="mute" style="margin:6px 0 12px">서버가 잠깐 답하지 못했어요. 결제와 알림은 그대로예요.</p><button class="btn" onclick="location.reload()">다시 시도</button></div>';return}
   var on=await pushOn();
   // 이 폰이 가진 알림 구독을 조용히 서버에 다시 알린다 (11/24: 서버 목록에서 빠진 안드로이드 기기 3대 — 폰은 켜져 있다고 보여 줬는데 알림이 오지 않았다). 열 때 한 번
   var fixed=false;

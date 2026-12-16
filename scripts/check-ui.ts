@@ -24,7 +24,7 @@ async function loadState(): Promise<any> {
 
 const st = await loadState();
 st.setup = { pushChannels: st.setup?.pushChannels ?? [], ntfySubscribeUrl: null, connectorUrl: "" };
-const html = (DASHBOARD_HTML as string).replace("<head>", "<head><script>window.__KEW_STATE__=" + JSON.stringify(st).replace(/</g, "\\u003c") + "</script>");
+const html = (DASHBOARD_HTML as string).replace("<head>", () => "<head><script>window.__KEW_STATE__=" + JSON.stringify(st).replace(/</g, "\\u003c") + "</script>");
 const browser = await chromium.launch();
 const problems: string[] = [];
 for (const scheme of ["light", "dark"] as const) {

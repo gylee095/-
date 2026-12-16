@@ -109,6 +109,20 @@ describe("결제통보 검증 — 위조는 코드를 못 만든다", () => {
     expect((await loadOrders(store))[0].code).toBeUndefined();
   });
 
+  it("12/16 바뀐 통보 모양(시각·해시 칸 없음): 연동 KEY·VALUE 가 맞으면 받고, 틀리면 거절 · 금액 확인은 그대로", async () => {
+    // 그날 실제로 온 통보의 칸 목록 (값은 시험용) — responsedate·hash 가 없다. 이 때문에 결제 시도 7건이 모두 '고객사 응답 실패 70080'이었다
+    const bare = async (over: Record<string, string>) => { const n = await notice(over); const { responsedate: _r, hash: _h, ...rest } = n as Record<string, string>; return rest; };
+    const store = new MemoryStore();
+    const o = await createOrder(store, NOW);
+    expect(await handlePayAppNotice(store, cfg, await bare({ var1: o.orderId, pay_state: "1" }), NOW)).toMatchObject({ reply: "SUCCESS", action: "requested" });
+    const r4 = await handlePayAppNotice(store, cfg, await bare({ var1: o.orderId, pay_state: "4" }), NOW);
+    expect(r4).toMatchObject({ reply: "SUCCESS", action: "paid" });
+    expect((r4 as any).order.code).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+    const o2 = await createOrder(store, NOW);
+    expect(await handlePayAppNotice(store, cfg, { ...(await bare({ var1: o2.orderId, pay_state: "4" })), linkval: "guess" }, NOW)).toEqual({ reply: "FAIL", reason: "연동 정보 불일치" });
+    expect(await handlePayAppNotice(store, cfg, await bare({ var1: o2.orderId, pay_state: "1", price: "1000" }), NOW)).toEqual({ reply: "FAIL", reason: "금액이 주문과 다름" });
+  });
+
   it("거부: 오래된 통보 (재전송 공격) — 시각과 해시가 짝이 맞아도 30분 넘으면 안 받는다", async () => {
     const store = new MemoryStore();
     const o = await createOrder(store, NOW);

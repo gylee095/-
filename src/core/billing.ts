@@ -166,6 +166,10 @@ export const NOTICE_SKEW_MS = 30 * 60_000;
 /** 결제통보가 진짜 페이앱에서 왔는지: 아이디·연동 KEY·연동 VALUE 일치, 해시 일치, 시각이 지금 근처 */
 export async function verifyPayAppNotice(cfg: PayAppConfig, f: Record<string, string>, now: number): Promise<{ ok: true } | { ok: false; reason: string }> {
   if (!safeEqual(f.userid, cfg.userid) || !safeEqual(f.linkkey, cfg.linkkey) || !safeEqual(f.linkval, cfg.linkval)) return { ok: false, reason: "연동 정보 불일치" };
+  // 12/16: 페이앱 결제통보에 시각(responsedate)·해시(hash)가 오지 않게 바뀌었다 — 그날 결제 시도 7건이 모두 '통보 시각이 범위를 벗어남'으로 거절돼
+  // 손님 화면에 '고객사 응답 실패 70080'이 떴다. 이제 두 칸이 없으면 비밀값인 연동 KEY·VALUE(+아이디) 일치로 진짜 통보로 본다(페이앱 안내의 기본 확인 방법).
+  // 두 칸이 오면 예전처럼 시각·해시까지 맞아야 한다. 금액·주문 확인은 그대로다(handlePayAppNotice).
+  if (!f.responsedate && !f.hash) return { ok: true };
   const t = parsePayAppTime(f.responsedate);
   if (t === undefined || Math.abs(now - t) > NOTICE_SKEW_MS) return { ok: false, reason: "통보 시각이 범위를 벗어남" };
   const want = await payAppHash(cfg.userid, f.responsedate, cfg.requestkey);

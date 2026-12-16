@@ -240,6 +240,12 @@ export default {
             const th = await import("../core/threads.js");
             await th.maybePostThreadsRise(env, store, st.warRisk.live, report.at).catch(() => undefined);
           }
+          // 결제가 막혔는지 (12/16): 결제를 시작하고 끝나지 않은 주문이 쌓이면 운영자에게만 (여섯 시간에 한 번)
+          if (!env.STAGING) {
+            const ph = await import("../core/payhealth.js");
+            const h = await ph.loadPayHealth(store, await loadOrders(store).catch(() => []), report.at).catch(() => undefined);
+            if (h && (await ph.stuckAlertDue(store, h, report.at).catch(() => false))) await sendPush(env, ph.payProblemPush(`결제를 시작하고 끝나지 않은 주문 ${h.stuck24h}건`, h, env.DASHBOARD_URL), fetch, store).catch(() => []);
+          }
           if (env.CLAUDE_ROUTINE_URL && env.CLAUDE_ROUTINE_TOKEN)
             await maybeFireDeep(store, env, { warRisk: st.warRisk.live, briefs: st.events.map((e) => e.brief), patterns: st.patterns, now: report.at, dashboardUrl: (env.DASHBOARD_URL ? `${env.DASHBOARD_URL}/ops` : undefined), customerAlert });
         } catch (e) {
@@ -424,6 +430,12 @@ async function route(req: Request, url: URL, env: Env, store: D1Store): Promise<
       // store 를 넘겨야 운영자 앱(웹 푸시)에도 간다 — 없으면 Bark 등 외부 채널로만 간다. 화면을 얼릴 필요는 없어 링크는 운영자 알림 목록으로
       await sendPush(env, { ...m, url: env.DASHBOARD_URL ? `${env.DASHBOARD_URL}/ops/app` : undefined }, fetch, store).catch(() => []);
     }
+    if (r.reply === "FAIL") {
+      // 결제가 막히면 바로 안다 (12/16): 사유를 쌓고, 같은 사유는 한 시간에 한 번 운영자에게만 알린다
+      const ph = await import("../core/payhealth.js");
+      const rec = await ph.recordReject(store, r.reason, Date.now()).catch(() => ({ notify: false, count24h: 0 }));
+      if (rec.notify) await sendPush(env, ph.payProblemPush(`페이앱 결제통보 거절: ${r.reason}`, { line: `최근 24시간 거절 ${rec.count24h}건 · 사유 '${r.reason}'` }, env.DASHBOARD_URL), fetch, store).catch(() => []);
+    }
     if (r.reply === "FAIL")
       await store
         .setKv("billing:last_reject", JSON.stringify({ at: Date.now(), reason: r.reason, state: form.pay_state, order: form.var1, price: form.price, responsedate: form.responsedate, fields: Object.keys(form).sort(), match: { userid: form.userid === cfg.userid, linkkey: form.linkkey === cfg.linkkey, linkval: form.linkval === cfg.linkval, hashPresent: !!form.hash } }))
@@ -487,8 +499,11 @@ async function route(req: Request, url: URL, env: Env, store: D1Store): Promise<
     const hours = Math.min(Number(url.searchParams.get("hours") ?? 72), 720);
     const st = await buildState(store, Date.now() - hours * 3600_000, env.DISABLED_SOURCES, { dailyMax: Number(env.DEEP_DAILY_MAX ?? 2), monthlyMax: Number(env.DEEP_MONTHLY_MAX_RUNS ?? 30) });
     const ab = env.STAGING ? await abCompare(store, st.warRisk.live) : undefined;
+    // 결제 문제 줄 (12/16) — 운영자 대시보드에만 (손님 리포트로 얼릴 때는 빠진다: OPERATOR_ONLY)
+    const payHealth = await (await import("../core/payhealth.js")).loadPayHealth(store, await loadOrders(store).catch(() => []), Date.now()).catch(() => undefined);
     return json({
       ...st,
+      ...(payHealth?.problem ? { payHealth } : {}),
       // 시험 서버: 본 서버의 '오늘의 판정'(이전 규칙)이 아니라 이 코드의 지금 판정을 보인다 — 실험 결과를 보는 곳이므로
       ...(ab ? { ab, warRisk: { ...st.warRisk.live, live: st.warRisk.live, yesterday: st.warRisk.official?.yesterday } } : {}), // '어제' 비교만은 본 서버의 어제 판정을 그대로 쓴다
       setup: {

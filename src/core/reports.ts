@@ -115,7 +115,7 @@ async function appendReport(store: Pick<Store, "getKv" | "setKv">, r: Report): P
 // ── 대시보드 전체를 얼린다 (11/5): 리포트 목록 한 줄(요약)과 별개로, 그 순간의 대시보드 상태 전체를 따로 저장한다.
 //    고객은 리포트를 열면 처음부터 보던 대시보드를 그 시각 그대로 본다. 운영자 전용(알림 기록·사용량·저장소·알림 상태)은 뺀다.
 export const FULL_PREFIX = "report:full:";
-const OPERATOR_ONLY = ["alerts", "usage", "storage", "phaseNotify", "setup", "deepBudget"];
+const OPERATOR_ONLY = ["alerts", "usage", "storage", "phaseNotify", "setup", "deepBudget", "payHealth"];
 
 /** buildState 결과에서 운영자 전용을 뺀 사본 */
 export function freezeState(st: Record<string, unknown>): Record<string, unknown> {
